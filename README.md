@@ -65,6 +65,10 @@ brew install mingw-w64
 
 The Windows program is cross-compiled. `test/test.cpp` runs two computers against each other on one Mac.
 
+## License
+
+[MIT](LICENSE)
+
 ## More from the same developer
 
 ### AskVibes
