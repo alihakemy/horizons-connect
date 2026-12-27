@@ -15,6 +15,7 @@ Start with the Mac app: it creates the pairing key that Windows needs.
 ## What it does
 
 - **Shared mouse and keyboard.** Push the pointer past the edge of one screen and it appears on the other computer. Copied text comes along.
+- **Windows shortcuts on the Mac.** While the PC controls the Mac, Ctrl+C, Alt+Tab, Alt+Shift, Alt+F4, Home/End, Win+arrows and more work as they do on Windows.
 - **Remote desktop both ways.** See and control the other computer's main screen, with sound.
 - **Works before sign-in and without a monitor.** Control a Mac from its sign-in window, even with no screen attached.
 - **Internet over the cable.** One button lets the Mac use the PC's internet connection.
@@ -43,6 +44,26 @@ To update Windows later, open the newer `HorizonsConnect.exe`. It keeps the inst
 
 ⌘ and Ctrl are swapped between the two systems, so ⌘C on the Mac keyboard copies on Windows. You can turn that off.
 
+### Windows shortcuts while the PC controls the Mac
+
+| On the PC keyboard | On the Mac |
+|---|---|
+| Ctrl+C, V, X, Z, A, S, F… / Ctrl+Y | The same action / redo |
+| Alt+Tab | Switch apps |
+| Alt+Shift, Win+Space | Next input language |
+| Win, Win+S, Win+R | Spotlight |
+| Alt+F4 | Close the window, or quit the app if it is the last one |
+| Win+arrows | Left half, right half, fill the screen, restore or minimize |
+| Win+D, E, I, Tab | Desktop, Finder, System Settings, Mission Control |
+| Home, End, Ctrl+arrows, Ctrl+Backspace | Line and word movement as on Windows |
+| PrintScreen, Win+PrintScreen, Win+Shift+S | Screenshot to the clipboard, to a file, of an area |
+| Ctrl+Shift+Esc | Activity Monitor |
+| Finder: Enter, F2, Delete, Ctrl+X then Ctrl+V | Open, rename, move to Trash, move files |
+| Browser: F5, Alt+Left, Ctrl+H, F12 | Reload, back, history, developer tools |
+| Terminal: Ctrl+C | Stops the running command |
+
+Win plus any other key sends the Mac's own Control key. Win+L always locks the PC. Keep *Swap Ctrl and Command* ticked on Windows. To get plain Mac keys, untick *Windows shortcuts when the PC controls this Mac*.
+
 ## Good to know
 
 - Windows admin prompts, the Windows lock screen and Ctrl+Alt+Del must be handled on the PC itself.
@@ -65,7 +86,7 @@ brew install mingw-w64
 ./build.sh
 ```
 
-The Windows program is cross-compiled. `test/test.cpp` runs two computers against each other on one Mac.
+The Windows program is cross-compiled. `test/test.cpp` runs two computers against each other on one Mac, and `test/winkeys.cpp` checks every Windows shortcut.
 
 ## License
 
@@ -90,6 +111,7 @@ Anonymous questions and ask-me-anything.
 
 ### المميزات
 - **ماوس وكيبورد مشترك:** حرّك الماوس لحافة الشاشة ينتقل للجهاز التاني، والنص المنسوخ بيتنقل معاه.
+- **اختصارات الويندوز على الماك:** Ctrl+C وAlt+Tab وAlt+Shift لتبديل اللغة وAlt+F4 وWin+الأسهم وغيرهم بيشتغلوا على الماك زي الويندوز.
 - **شاشة الجهاز التاني:** اعرضها واتحكم فيها من الناحيتين، بالصوت.
 - **نت عبر الكابل:** زرار واحد يخلي الماك ياخد النت من الويندوز.
 - **من غير شاشة وقبل تسجيل الدخول:** تقدر تتحكم في الماك من الويندوز على شاشة الدخول، حتى لو مفيش شاشة متوصلة بيه.

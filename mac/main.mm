@@ -1,3 +1,4 @@
+#import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
@@ -11,6 +12,7 @@
 #include "../core/node.h"
 #include "keys.h"
 #include "video.h"
+#include "winactions.h"
 static const int64_t MARK=0x444C4E4B; // tags the events we inject so the tap ignores them
 static NSString*T(NSString*en,NSString*ar){static bool a=[NSLocale.preferredLanguages.firstObject hasPrefix:@"ar"];return a?ar:en;}
 static bool loginMode; // running at the macOS sign-in window, as root, without any window
@@ -51,22 +53,28 @@ struct Mac:Platform{
   void loginMouse(){CGPoint p=pos;bool l=btn[0],r=btn[1],m=btn[2];dispatch_async(dispatch_get_main_queue(),^{static bool first=true;if(first)CGSetLocalEventsSuppressionInterval(0);CGError e=CGPostMouseEvent(p,true,3,l,r,m);
     if(first){first=false;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{CGEventRef c=CGEventCreate(nullptr);CGPoint q=c?CGEventGetLocation(c):CGPointMake(-1,-1);if(c)CFRelease(c);
       logf("sign-in input: result %d, asked for %.0f,%.0f, pointer is at %.0f,%.0f",e,p.x,p.y,q.x,q.y);});}});}
-  void setFlags(CGEventRef e){const uint64_t M=0x1F0000|0xFFFF;CGEventSetFlags(e,(CGEventFlags)((CGEventGetFlags(e)&~M)|flags|0x100));}
+  // Never reuse the flags macOS fills in: fn from an arrow key would stick to the next Cmd+C.
+  void setFlags(CGEventRef e,int h=0){uint64_t x=h>=0x4F&&h<=0x52?0xA00000:(h>=0x3A&&h<=0x4E)||(h>=0x68&&h<=0x6F)?0x800000:(h>=0x53&&h<=0x63)||h==0x67?0x200000:0;CGEventSetFlags(e,(CGEventFlags)(flags|x|0x100));}
   void wake(){static uint64_t last=0;uint64_t t=nowUs();if(t-last>5000000){last=t;static IOPMAssertionID a=0;IOPMAssertionDeclareUserActivity(CFSTR("DeskLink input"),kIOPMUserActiveLocal,&a);}}
   void moveTo(double x,double y,double dx,double dy)override{wake();pos={x,y};if(loginMode)return loginMouse();CGEventType t=btn[0]?kCGEventLeftMouseDragged:btn[1]?kCGEventRightMouseDragged:(btn[2]||btn[3]||btn[4])?kCGEventOtherMouseDragged:kCGEventMouseMoved;
     CGEventRef e=CGEventCreateMouseEvent(src,t,pos,btn[0]?kCGMouseButtonLeft:btn[1]?kCGMouseButtonRight:kCGMouseButtonCenter);if(!e)return;
     CGEventSetIntegerValueField(e,kCGMouseEventDeltaX,lround(dx));CGEventSetIntegerValueField(e,kCGMouseEventDeltaY,lround(dy));setFlags(e);post(e);}
-  void button(int b,bool k)override{btn[b]=k;if(loginMode)return loginMouse();uint64_t t=nowUs();
+  void button(int b,bool k)override{btn[b]=k;wk.other();if(loginMode)return loginMouse();uint64_t t=nowUs();
     if(k){bool again=b==clickBtn&&t-clickAt<NSEvent.doubleClickInterval*1e6&&fabs(pos.x-clickPos.x)<5&&fabs(pos.y-clickPos.y)<5;clicks=again?clicks+1:1;clickAt=t;clickPos=pos;clickBtn=b;}
     CGEventType ty=b==0?(k?kCGEventLeftMouseDown:kCGEventLeftMouseUp):b==1?(k?kCGEventRightMouseDown:kCGEventRightMouseUp):(k?kCGEventOtherMouseDown:kCGEventOtherMouseUp);
     CGEventRef e=CGEventCreateMouseEvent(src,ty,pos,(CGMouseButton)b);if(!e)return;CGEventSetIntegerValueField(e,kCGMouseEventClickState,clicks);setFlags(e);post(e);}
   void wheel(int x,int y)override{static double ax=0,ay=0;ax-=x*.4;ay+=y*.4;int ix=(int)ax,iy=(int)ay;ax-=ix;ay-=iy;if(!ix&&!iy)return;
     CGEventRef e=CGEventCreateScrollWheelEvent(src,kCGScrollEventUnitPixel,2,iy,ix);if(e){setFlags(e);post(e);}}
-  void key(int h,bool k,bool rep)override{if(h==0x39){if(!k)return;io_connect_t c=0;if(!IOServiceOpen(IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching(kIOHIDSystemClass)),mach_task_self(),kIOHIDParamConnectType,&c)){bool on=false;IOHIDGetModifierLockState(c,1/*caps lock*/,&on);IOHIDSetModifierLockState(c,1/*caps lock*/,!on);IOServiceClose(c);if(on)flags&=~0x10000ull;else flags|=0x10000;}return;}
+  WinKeys wk;std::atomic<bool>winStyle{false};bool wkOn=false;
+  void key(int h,bool k,bool rep)override{if(!wk.out){wk.out=[this](int h,bool k,bool r){macKey(h,k,r);};wk.act=winAct;wk.app=winFront;wk.typing=winTyping;wk.cutPending=winCutPending;wk.now=nowUs;}
+    if(!wk.downs&&!wk.C()&&!wk.S()&&!wk.A()&&!wk.W())wkOn=winStyle&&!loginMode; // switch styles only while nothing is held
+    if(!wkOn||h==0x39)return macKey(h,k,rep);if(h==0xE0||h==0xE3||h==0xE4||h==0xE7)h^=3; // the PC already swapped Ctrl and Win
+    wk.key(h,k,rep);}
+  void macKey(int h,bool k,bool rep){if(h==0x39){if(!k)return;io_connect_t c=0;if(!IOServiceOpen(IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching(kIOHIDSystemClass)),mach_task_self(),kIOHIDParamConnectType,&c)){bool on=false;IOHIDGetModifierLockState(c,1/*caps lock*/,&on);IOHIDSetModifierLockState(c,1/*caps lock*/,!on);IOServiceClose(c);if(on)flags&=~0x10000ull;else flags|=0x10000;}return;}
     if(hid2mac[h]==255)return;
     static const uint64_t F[8]={0x40001,0x20002,0x80020,0x100008,0x42000,0x20004,0x80040,0x100010};
     if(h>=0xE0&&h<=0xE7){static bool dn[8];dn[h-0xE0]=k;uint64_t f=flags&0x10000;for(int i=0;i<8;i++)if(dn[i])f|=F[i];flags=f;}
-    CGEventRef e=CGEventCreateKeyboardEvent(src,hid2mac[h],k);if(!e)return;setFlags(e);if(rep)CGEventSetIntegerValueField(e,kCGKeyboardEventAutorepeat,1);post(e);}
+    CGEventRef e=CGEventCreateKeyboardEvent(src,hid2mac[h],k);if(!e)return;setFlags(e,h);if(rep)CGEventSetIntegerValueField(e,kCGKeyboardEventAutorepeat,1);post(e);}
   void setCaptured(bool on)override{CGAssociateMouseAndMouseCursorPosition(!on);if(on)CGDisplayHideCursor(CGMainDisplayID());else CGDisplayShowCursor(CGMainDisplayID());}
   void warp(double x,double y)override{CGWarpMouseCursorPosition(CGPointMake(x,y));CGAssociateMouseAndMouseCursorPosition(true);}
   void pollClip(){NSPasteboard*p=NSPasteboard.generalPasteboard;if(p.changeCount==clipCount)return;clipCount=p.changeCount;
@@ -135,7 +143,7 @@ static bool startTap(){if(tap)return true;CGEventMask m=0;for(int t:{(int)kCGEve
   std::thread([]{pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);CFRunLoopSourceRef s=CFMachPortCreateRunLoopSource(nullptr,tap,0);CFRunLoopAddSource(CFRunLoopGetCurrent(),s,kCFRunLoopCommonModes);CGEventTapEnable(tap,true);CFRunLoopRun();}).detach();
   logf("keyboard and mouse access is on");return true;}
 
-@implementation App{NSStatusItem*item;NSTimer*timer;id activity;NSWindow*mw;NSTextField*st,*dt,*permL;NSButton*vb,*stopB,*eb,*sb,*lb,*nb,*bb,*p1,*p2;NSTextField*nt;int netAsked,netColor;bool netRenewed;uint64_t netAt;NSPopUpButton*side;}
+@implementation App{NSStatusItem*item;NSTimer*timer;id activity;NSWindow*mw;NSTextField*st,*dt,*permL;NSButton*vb,*stopB,*eb,*sb,*kb,*lb,*nb,*bb,*p1,*p2;NSTextField*nt;int netAsked,netColor;bool netRenewed;uint64_t netAt;NSPopUpButton*side;}
 -(NSTextField*)text:(NSString*)s size:(CGFloat)z bold:(BOOL)b{NSTextField*t=[NSTextField wrappingLabelWithString:s];t.font=b?[NSFont boldSystemFontOfSize:z]:[NSFont systemFontOfSize:z];t.selectable=NO;t.preferredMaxLayoutWidth=400;return t;}
 -(void)buildWindow{bool rtl=[NSLocale.preferredLanguages.firstObject hasPrefix:@"ar"];
   st=[self text:@"" size:20 bold:YES];dt=[self text:@"" size:13 bold:NO];dt.textColor=NSColor.secondaryLabelColor;
@@ -143,13 +151,13 @@ static bool startTap(){if(tap)return true;CGEventMask m=0;for(int t:{(int)kCGEve
   permL=[self text:T(@"This Mac still needs your permission:",@"الماك لسه محتاج موافقتك:") size:13 bold:YES];
   p1=[NSButton buttonWithTitle:T(@"Allow mouse and keyboard…",@"اسمح بالماوس والكيبورد…") target:self action:@selector(perm:)];p2=[NSButton buttonWithTitle:T(@"Allow showing this Mac's screen…",@"اسمح بعرض شاشة الماك…") target:self action:@selector(perm2:)];
   side=[NSPopUpButton new];[side addItemsWithTitles:@[T(@"Right",@"يمين"),T(@"Left",@"شمال"),T(@"Above",@"فوق"),T(@"Below",@"تحت")]];side.target=self;side.action=@selector(sidePick:);NSStackView*row=[NSStackView stackViewWithViews:@[[self text:T(@"The other computer is on the:",@"مكان الجهاز التاني:") size:13 bold:NO],side]];
-  eb=[NSButton checkboxWithTitle:T(@"Move the mouse across the screen edge",@"تنقّل بالماوس من حافة الشاشة") target:self action:@selector(edge:)];sb=[NSButton checkboxWithTitle:T(@"Swap ⌘ and Ctrl between Mac and Windows",@"بدّل ⌘ مع Ctrl بين الماك والويندوز") target:self action:@selector(swap:)];lb=[NSButton checkboxWithTitle:T(@"Start at login",@"يشتغل مع بداية الجهاز") target:self action:@selector(login:)];
+  eb=[NSButton checkboxWithTitle:T(@"Move the mouse across the screen edge",@"تنقّل بالماوس من حافة الشاشة") target:self action:@selector(edge:)];kb=[NSButton checkboxWithTitle:T(@"Windows shortcuts when the PC controls this Mac",@"اختصارات الويندوز لما الويندوز يتحكم في الماك") target:self action:@selector(winKeys:)];sb=[NSButton checkboxWithTitle:T(@"Swap ⌘ and Ctrl between Mac and Windows",@"بدّل ⌘ مع Ctrl بين الماك والويندوز") target:self action:@selector(swap:)];lb=[NSButton checkboxWithTitle:T(@"Start at login",@"يشتغل مع بداية الجهاز") target:self action:@selector(login:)];
   nb=[NSButton buttonWithTitle:@"" target:self action:@selector(netToggle:)];nb.controlSize=NSControlSizeLarge;nb.image=[NSImage imageWithSystemSymbolName:@"network" accessibilityDescription:nil];nb.imagePosition=NSImageLeading;nt=[self text:@"" size:12 bold:NO];nt.textColor=NSColor.secondaryLabelColor;
   bb=[NSButton checkboxWithTitle:T(@"Work before sign-in (asks for this Mac's password)",@"اشتغل قبل تسجيل الدخول (هيطلب باسورد الماك)") target:self action:@selector(bootToggle:)];
   stopB=[NSButton buttonWithTitle:T(@"Stop showing this Mac's screen",@"وقف عرض شاشة الماك") target:self action:@selector(stopHost:)];
   NSTextField*h=[self text:T(@"⌃⌥R  opens or closes the other screen\n⌃⌥X  returns control here\n⌃⌥L  turns edge crossing on or off",@"⌃⌥R  فتح وقفل شاشة الجهاز التاني\n⌃⌥X  رجوع التحكم هنا\n⌃⌥L  تشغيل ووقف التنقل من الحافة") size:12 bold:NO];h.textColor=NSColor.secondaryLabelColor;
   NSButton*x=[NSButton buttonWithTitle:T(@"Save files for the Windows PC…",@"احفظ ملفات جهاز الويندوز…") target:self action:@selector(exportWin:)],*g=[NSButton buttonWithTitle:T(@"Show log",@"افتح السجل") target:self action:@selector(showLog:)];NSStackView*row2=[NSStackView stackViewWithViews:@[x,g]];
-  NSStackView*v=[NSStackView stackViewWithViews:@[st,dt,vb,stopB,nb,nt,permL,p1,p2,row,eb,sb,lb,bb,h,row2]];v.orientation=NSUserInterfaceLayoutOrientationVertical;v.alignment=NSLayoutAttributeLeading;v.spacing=12;v.edgeInsets=NSEdgeInsetsMake(24,24,24,24);v.detachesHiddenViews=YES;
+  NSStackView*v=[NSStackView stackViewWithViews:@[st,dt,vb,stopB,nb,nt,permL,p1,p2,row,eb,sb,kb,lb,bb,h,row2]];v.orientation=NSUserInterfaceLayoutOrientationVertical;v.alignment=NSLayoutAttributeLeading;v.spacing=12;v.edgeInsets=NSEdgeInsetsMake(24,24,24,24);v.detachesHiddenViews=YES;
   [v.widthAnchor constraintEqualToConstant:448].active=YES;
   if(rtl)for(NSView*q in @[v,row,row2,st,dt,permL,h,eb,sb,lb,bb,nb,nt,side])q.userInterfaceLayoutDirection=NSUserInterfaceLayoutDirectionRightToLeft;
   if(rtl)for(NSTextField*q in @[st,dt,permL,h,nt]){q.alignment=NSTextAlignmentRight;q.baseWritingDirection=NSWritingDirectionRightToLeft;}
@@ -182,22 +190,22 @@ static bool bootOld(){static bool old=[NSFileManager.defaultManager fileExistsAt
   t.terminationHandler=^(NSTask*k){if(!k.terminationStatus)bootDone=true;logf(k.terminationStatus?"start before sign-in was not changed":"start before sign-in is now %s",on?"on":"off");dispatch_async(dispatch_get_main_queue(),^{[self refreshWindow];});};NSError*e=nil;if(![t launchAndReturnError:&e])logf("%s",e.localizedDescription.UTF8String);}
 -(void)sidePick:(id)x{node->setPeerSide(Edge(side.indexOfSelectedItem&3));}
 -(void)refreshWindow{if(!mw)return;Config c=node->config();bool up=node->connected();st.stringValue=up?[NSString stringWithFormat:@"%@ %s",T(@"● Connected to",@"● متصل بـ"),node->peerName().c_str()]:T(@"○ Looking for the other computer…",@"○ بيدوّر على الجهاز التاني…");st.textColor=up?NSColor.systemGreenColor:NSColor.systemOrangeColor;
-  dt.stringValue=up?[NSString stringWithFormat:@"%@  ·  %u Mbit/s  ·  %.1f ms  ·  %@",node->wired()?T(@"Cable",@"كابل"):@"Wi-Fi",node->linkMbps(),node->rttUs()/1000.,node->peerVersion()>=APP_VERSION?[NSString stringWithFormat:@"Windows %d.%d",node->peerVersion()/10,node->peerVersion()%10]:T(@"⚠︎ update the Windows copy",@"⚠︎ حدّث نسخة الويندوز")]:T(@"Connect the network cable and open Horizons Connect on the Windows PC.",@"وصّل كابل النت وافتح Horizons Connect على الويندوز.");
+  dt.stringValue=up?[NSString stringWithFormat:@"%@  ·  %u Mbit/s  ·  %.1f ms  ·  %@",node->wired()?T(@"Cable",@"كابل"):@"Wi-Fi",node->linkMbps(),node->rttUs()/1000.,node->peerVersion()>=14/* nothing newer is needed on Windows */?[NSString stringWithFormat:@"Windows %d.%d",node->peerVersion()/10,node->peerVersion()%10]:T(@"⚠︎ update the Windows copy",@"⚠︎ حدّث نسخة الويندوز")]:T(@"Connect the network cable and open Horizons Connect on the Windows PC.",@"وصّل كابل النت وافتح Horizons Connect على الويندوز.");
   vb.enabled=up||win;vb.title=win?T(@"Close the other computer's screen",@"اقفل شاشة الجهاز التاني"):T(@"Open the other computer's screen",@"افتح شاشة الجهاز التاني");bool opt=[NSUserDefaults.standardUserDefaults boolForKey:@"net"];nb.title=opt?T(@"Stop internet over the cable",@"وقف النت عبر الكابل"):T(@"Get internet from the PC over the cable",@"شغّل النت من الويندوز عبر الكابل");nb.enabled=up||opt;bb.state=[NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST];bb.title=bootOld()?T(@"⚠︎ Work before sign-in: click to update it",@"⚠︎ اشتغل قبل تسجيل الدخول: دوس عشان يتحدّث"):T(@"Work before sign-in (asks for this Mac's password)",@"اشتغل قبل تسجيل الدخول (هيطلب باسورد الماك)");
   int wasNet=netColor;nt.stringValue=!opt?@"":!up?T(@"Waiting for the PC…",@"في انتظار الويندوز…"):netAsked<=0?(node->peerVersion()<13?T(@"Needs version 1.3 on Windows.",@"محتاج نسخة 1.3 على الويندوز."):T(@"Connecting…",@"بيوصّل…")):mac->netReply==NET_FAILED?T(@"✕ Windows could not share its internet. See the log.",@"✕ الويندوز ماقدرش يشارك النت. بص في السجل."):cableHasInternetAddress()?T(@"● Internet is on over the cable",@"● النت شغال عبر الكابل"):T(@"Connecting…",@"بيوصّل…");
   netColor=[nt.stringValue hasPrefix:@"●"]?1:[nt.stringValue hasPrefix:@"✕"]?2:0;if(netColor!=wasNet)nt.textColor=netColor==1?NSColor.systemGreenColor:netColor==2?NSColor.systemRedColor:NSColor.secondaryLabelColor;
-  if(stopB.hidden==node->streaming()||nt.hidden!=(nt.stringValue.length==0)){stopB.hidden=!node->streaming();nt.hidden=nt.stringValue.length==0;[mw setContentSize:mw.contentView.fittingSize];}eb.state=c.edgeSwitch;sb.state=c.swapMods;lb.state=SMAppService.mainAppService.status==SMAppServiceStatusEnabled;[side selectItemAtIndex:c.peerSide];bool a=tap!=nullptr,b=CGPreflightScreenCaptureAccess();if(p1.hidden!=a||p2.hidden!=b||permL.hidden!=(a&&b)){p1.hidden=a;p2.hidden=b;permL.hidden=a&&b;[mw setContentSize:mw.contentView.fittingSize];}}
+  if(stopB.hidden==node->streaming()||nt.hidden!=(nt.stringValue.length==0)){stopB.hidden=!node->streaming();nt.hidden=nt.stringValue.length==0;[mw setContentSize:mw.contentView.fittingSize];}eb.state=c.edgeSwitch;sb.state=c.swapMods;kb.state=mac->winStyle;lb.state=SMAppService.mainAppService.status==SMAppServiceStatusEnabled;[side selectItemAtIndex:c.peerSide];bool a=tap!=nullptr,b=CGPreflightScreenCaptureAccess();if(p1.hidden!=a||p2.hidden!=b||permL.hidden!=(a&&b)){p1.hidden=a;p2.hidden=b;permL.hidden=a&&b;[mw setContentSize:mw.contentView.fittingSize];}}
 -(void)applicationDidFinishLaunching:(NSNotification*)n{
   activity=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep|NSActivityLatencyCritical reason:@"Low-latency input"];NSEvent.mouseCoalescingEnabled=NO;
   // lets a background app hide the cursor
   typedef int(*Conn)(void);typedef int(*Prop)(int,int,CFStringRef,CFTypeRef);auto c=(Conn)dlsym(RTLD_DEFAULT,"_CGSDefaultConnection");auto p=(Prop)dlsym(RTLD_DEFAULT,"CGSSetConnectionProperty");if(c&&p)p(c(),c(),CFSTR("SetsCursorInBackground"),kCFBooleanTrue);
-  NSUserDefaults*u=NSUserDefaults.standardUserDefaults;[u registerDefaults:@{@"side":@0,@"swap":@YES,@"edge":@YES,@"net":@NO}];
+  NSUserDefaults*u=NSUserDefaults.standardUserDefaults;[u registerDefaults:@{@"side":@0,@"swap":@YES,@"edge":@YES,@"net":@NO,@"winkeys":@YES}];
   Config cfg;if(!loadKey(cfg.key)){logf("no pairing key");}cfg.peerSide=Edge([u integerForKey:@"side"]&3);cfg.swapMods=[u boolForKey:@"swap"];cfg.edgeSwitch=[u boolForKey:@"edge"];cfg.name=NSHost.currentHost.localizedName.UTF8String?:"Mac";
   // a newer copy replaces the one that is running
   NSArray*old=[NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier?:@""];for(NSRunningApplication*r in old)if(r.processIdentifier!=getpid()){[r terminate];for(int i=0;i<60&&kill(r.processIdentifier,0)==0;i++)usleep(50000);}
   mac=new Mac;node=new Node(*mac,cfg);bool ok=false;for(int i=0;i<40&&!(ok=node->start());i++)usleep(250000);if(!ok){ // the sign-in copy may still be letting go of the port
     NSAlert*a=[NSAlert new];a.messageText=T(@"Horizons Connect is already running.",@"Horizons Connect شغال بالفعل.");[a runModal];[NSApp terminate:nil];return;}
-  watchScreens();
+  watchScreens();winActionsStart();mac->winStyle=[u boolForKey:@"winkeys"];
   item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];item.menu=[NSMenu new];item.menu.delegate=self;[self refresh];
   if(!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt:@YES}))logf("waiting for Accessibility permission");
   if(!CGPreflightScreenCaptureAccess())CGRequestScreenCaptureAccess();
@@ -218,11 +226,12 @@ static bool bootOld(){static bool old=[NSFileManager.defaultManager fileExistsAt
   NSMenu*sm=[NSMenu new];NSString*names[4]={T(@"Right",@"يمين"),T(@"Left",@"شمال"),T(@"Above",@"فوق"),T(@"Below",@"تحت")};for(int i=0;i<4;i++)[self add:names[i] sel:@selector(side:) to:sm on:c.peerSide==i].tag=i;
   [m addItemWithTitle:T(@"The other computer is on the",@"مكان الجهاز التاني") action:nil keyEquivalent:@""].submenu=sm;
   [self add:T(@"Swap ⌘ and Ctrl between Mac and Windows",@"بدّل ⌘ مع Ctrl بين الماك والويندوز") sel:@selector(swap:) to:m on:c.swapMods];
+  [self add:T(@"Windows shortcuts when the PC controls this Mac",@"اختصارات الويندوز لما الويندوز يتحكم في الماك") sel:@selector(winKeys:) to:m on:mac->winStyle];
   [self add:T(@"Start at login",@"يشتغل مع بداية الجهاز") sel:@selector(login:) to:m on:SMAppService.mainAppService.status==SMAppServiceStatusEnabled];
   [m addItem:NSMenuItem.separatorItem];[self add:T(@"Save files for the Windows PC…",@"احفظ ملفات جهاز الويندوز…") sel:@selector(exportWin:) to:m on:NO];[self add:T(@"Show log",@"افتح السجل") sel:@selector(showLog:) to:m on:NO];[self add:T(@"Quit",@"خروج") sel:@selector(quit:) to:m on:NO];}
 -(void)perm:(id)x{[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];}
 -(void)perm2:(id)x{[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];}
--(void)edge:(id)x{node->setEdgeSwitch(!node->config().edgeSwitch);}-(void)side:(NSMenuItem*)i{node->setPeerSide(Edge(i.tag));}-(void)swap:(id)x{node->setSwapMods(!node->config().swapMods);[self refresh];}
+-(void)edge:(id)x{node->setEdgeSwitch(!node->config().edgeSwitch);}-(void)side:(NSMenuItem*)i{node->setPeerSide(Edge(i.tag));}-(void)winKeys:(id)x{mac->winStyle=!mac->winStyle;[NSUserDefaults.standardUserDefaults setBool:mac->winStyle forKey:@"winkeys"];[self refresh];}-(void)swap:(id)x{node->setSwapMods(!node->config().swapMods);[self refresh];}
 -(void)login:(id)x{SMAppService*s=SMAppService.mainAppService;NSError*e=nil;BOOL ok=s.status==SMAppServiceStatusEnabled?[s unregisterAndReturnError:&e]:[s registerAndReturnError:&e];if(!ok)logf("login item: %s",e.localizedDescription.UTF8String);}
 -(void)showLog:(id)x{[NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[support() stringByAppendingPathComponent:@"log.txt"]]];}-(void)quit:(id)x{[NSApp terminate:nil];}
 -(void)exportWin:(id)x{[NSApp activateIgnoringOtherApps:YES];NSOpenPanel*p=[NSOpenPanel openPanel];p.canChooseDirectories=YES;p.canChooseFiles=NO;p.canCreateDirectories=YES;p.message=T(@"Choose a USB drive or folder.",@"اختار فلاشة أو فولدر.");if([p runModal]!=NSModalResponseOK)return;
@@ -242,6 +251,15 @@ static int headlessTest(){ // pretend there is no monitor: virtual screen, pictu
     if(t==23){CGRect r=CGDisplayBounds(CGMainDisplayID());logf("test: main screen %u (%.0fx%.0f), captured %d, encoded %d",CGMainDisplayID(),r.size.width,r.size.height,h.frames(),out.load());}
     if(t==24){headlessTick(false);out=0;}if(t>24)h.check();if(t==36){logf("test: back on screen %u, captured %d, encoded %d",CGMainDisplayID(),h.frames(),out.load());h.stop();}if(t==37)exit(0);}];
   [NSApp run];return 0;}
+static int keyTest(){ // types into its own window as the PC would and checks the text
+  NSApplication*a=NSApplication.sharedApplication;[a setActivationPolicy:NSApplicationActivationPolicyRegular];static Mac m;m.winStyle=true;winActionsStart();static NSWindow*w=[[NSWindow alloc]initWithContentRect:NSMakeRect(300,300,420,120) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];static NSTextView*v=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,420,120)];
+  NSMenu*bar=[NSMenu new],*ed=[[NSMenu alloc]initWithTitle:@"Edit"];[bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu=ed;[ed addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];[ed addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];a.mainMenu=bar;
+  w.title=@"Horizons Connect keyboard test";w.contentView=v;[w makeKeyAndOrderFront:nil];[w makeFirstResponder:v];[a activateIgnoringOtherApps:YES];v.string=@"one two three";v.selectedRange=NSMakeRange(13,0);
+  static std::vector<std::vector<int>>steps={{0xE3,0x50},{0x4A},{0xE1,0x4D},{0xE3,0x4A},{0xE3,0x4F},{0xE3,4},{0xE3,6},{0xE2,0xE1},{0xE2,0xE1}};static const char*N[]={"Ctrl+Left","Home","Shift+End","Ctrl+Home","Ctrl+Right","Ctrl+A","Ctrl+C","Alt+Shift","Alt+Shift"};static size_t i=0;
+  [NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(NSTimer*){static int warm=0;if(warm++<3)return;if(i){NSRange r=v.selectedRange;TISInputSourceRef c=TISCopyCurrentKeyboardInputSource();logf("test: %s -> selection %d+%d, language %s%s",N[i-1],(int)r.location,(int)r.length,((__bridge NSString*)TISGetInputSourceProperty(c,kTISPropertyLocalizedName)).UTF8String,w.keyWindow?"":" (test window is not in front)");CFRelease(c);}
+    if(i==steps.size())exit(0);if(!w.keyWindow){logf("test: stopped, the test window is not in front");exit(1);}auto&s=steps[i++];for(int h:s)m.key(h,true,false);for(size_t k=s.size();k--;)m.key(s[k],false,false);}];
+  [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent*e){logf("test: got key %d flags %lx chars %s, menu %d",e.keyCode,(unsigned long)e.modifierFlags,e.charactersIgnoringModifiers.UTF8String,(e.modifierFlags&NSEventModifierFlagCommand)?[NSApp.mainMenu performKeyEquivalent:e]:-1);return e;}];
+  [a run];return 0;}
 static int inputTest(){loginMode=false;logf("test: input as at the sign-in window");loginMode=true;static Mac m;CGEventRef c=CGEventCreate(nullptr);static CGPoint p=CGEventGetLocation(c);CFRelease(c);static CGPoint q;static bool shift;double d=p.x>100?-40:40;
   m.moveTo(p.x+d,p.y,d,0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{CGEventRef e=CGEventCreate(nullptr);q=CGEventGetLocation(e);CFRelease(e);m.key(0xE1,true,false);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{shift=CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskShift;m.key(0xE1,false,false);m.moveTo(p.x,p.y,-d,0);
@@ -255,6 +273,7 @@ static int runAtLoginWindow(){ // active only while nobody is signed in
   [NSApp run];return 0;}
 int main(int c,char**v){@autoreleasepool{
   if(c==2&&!strcmp(v[1],"--login")){if(geteuid())return 1;return runAtLoginWindow();}
+  if(c==2&&!strcmp(v[1],"--keytest"))return keyTest();
   if(c==2&&!strcmp(v[1],"--inputtest"))return inputTest();
   if(c==2&&!strcmp(v[1],"--headlesstest"))return headlessTest();
   if(c==2&&!strcmp(v[1],"--selftest"))return videoSelfTest();

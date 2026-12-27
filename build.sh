@@ -8,7 +8,7 @@ swift assets/icon.swift $O && iconutil -c icns $O/AppIcon.iconset -o $O/AppIcon.
 pids=()
 (cd win && $X-windres app.rc -O coff -o ../$O/app.o) & pids+=($!)
 for f in win/main win/video win/audio win/internet core/node; do $X-g++ $WF -c $f.cpp -o $O/$(basename $f).obj & pids+=($!); done
-for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore -Wl,-sectcreate,__CGPreLoginApp,__cgpreloginapp,/dev/null & pids+=($!); done
+for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore -framework Carbon -framework ApplicationServices -Wl,-sectcreate,__CGPreLoginApp,__cgpreloginapp,/dev/null & pids+=($!); done
 for p in "${pids[@]}"; do wait $p; done
 $X-g++ -municode -mwindows -static -s $O/*.obj $O/app.o -o $O/HorizonsConnect.exe -lws2_32 -liphlpapi -lbcrypt -ld3d11 -ldxgi -lmfplat -lmf -lmfuuid -lwmcodecdspuuid -lstrmiids -lole32 -loleaut32 -luuid -lwinmm -lgdi32 -lshell32 -ladvapi32
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"

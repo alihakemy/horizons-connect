@@ -158,7 +158,7 @@ static int install(const std::wstring&self,const std::wstring&dir,const std::wst
   std::wstring xp=dir+L"\\task.xml";if(FILE*f=_wfopen(xp.c_str(),L"wb")){fwrite(x.data(),2,x.size(),f);fclose(f);}
   int r=sys(L"schtasks.exe",L"/create /tn HorizonsConnect /xml \""+xp+L"\" /f");if(r)logf("start at sign-in failed (%d)",r);
   if(r||sys(L"schtasks.exe",L"/run /tn HorizonsConnect"))ShellExecuteW(nullptr,L"open",dst.c_str(),nullptr,dir.c_str(),SW_SHOWNORMAL);
-  MessageBoxW(nullptr,T(L"Horizons Connect 1.4 is installed and starts with Windows. Look for it near the clock. You can now delete the folder you copied: it contains your private key.",L"Horizons Connect 1.4 اتسطّب وهيشتغل مع الويندوز. هتلاقيه جنب الساعة. امسح الفولدر اللي نقلته لأن فيه مفتاح الربط الخاص بيك."),L"Horizons Connect",MB_ICONINFORMATION);return 0;}
+  MessageBoxW(nullptr,T(L"Horizons Connect 1.5 is installed and starts with Windows. Look for it near the clock. You can now delete the folder you copied: it contains your private key.",L"Horizons Connect 1.5 اتسطّب وهيشتغل مع الويندوز. هتلاقيه جنب الساعة. امسح الفولدر اللي نقلته لأن فيه مفتاح الربط الخاص بيك."),L"Horizons Connect",MB_ICONINFORMATION);return 0;}
 
 int WINAPI wWinMain(HINSTANCE hi,HINSTANCE,PWSTR cmd,int){
   inst=hi;ar=PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_ARABIC;WCHAR b[MAX_PATH];GetModuleFileNameW(nullptr,b,MAX_PATH);std::wstring self=b;home=self.substr(0,self.rfind(L'\\'));CO_MTA_USAGE_COOKIE ck;CoIncrementMTAUsage(&ck);MFStartup(MF_VERSION,MFSTARTUP_LITE);
