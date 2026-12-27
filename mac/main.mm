@@ -33,6 +33,7 @@ static NSString*exportTo(NSString*dir){ // files for the Windows PC; returns an 
 
 @interface App:NSObject<NSApplicationDelegate,NSMenuDelegate,NSWindowDelegate>@end
 @interface View:NSView{@public AVSampleBufferDisplayLayer*video;NSButton*closeB;uint64_t showUntil;}@end
+static std::atomic<bool>bootDone{false};
 static App*app;static Node*node;static View*view;static NSWindow*win;
 static CFMachPortRef tap;
 
@@ -40,17 +41,22 @@ struct Mac:Platform{
   std::mutex dm;std::vector<DRect>d;CGEventSourceRef src;CGPoint pos{};bool btn[5]={0};uint64_t flags=0;int clicks=1;uint64_t clickAt=0;CGPoint clickPos{};int clickBtn=-1;
   uint8_t hid2mac[256];std::mutex cm;std::string clip;bool clipNew=false;NSInteger clipCount=0;ScreenHost host;AudioOut audio;AnnexB annexb;IOPMAssertionID awake=0;double wx=0,wy=0;
   Mac(){memset(hid2mac,255,256);for(int i=0;i<128;i++)if(MAC2HID[i])hid2mac[MAC2HID[i]]=(uint8_t)i;refresh();
-    src=CGEventSourceCreate(kCGEventSourceStateHIDSystemState);CGEventSourceSetLocalEventsSuppressionInterval(src,0);}
+    src=loginMode?nullptr:CGEventSourceCreate(kCGEventSourceStateHIDSystemState);if(src)CGEventSourceSetLocalEventsSuppressionInterval(src,0);}
   void refresh(){uint32_t n=0;CGDirectDisplayID id[16];CGGetActiveDisplayList(16,id,&n);std::vector<DRect>v;for(uint32_t i=0;i<n;i++){CGRect r=CGDisplayBounds(id[i]);DRect q{r.origin.x,r.origin.y,r.size.width,r.size.height};if(id[i]==CGMainDisplayID())v.insert(v.begin(),q);else v.push_back(q);}
     if(!v.empty()){std::lock_guard<std::mutex>g(dm);d=v;}}
   std::vector<DRect>displays()override{std::lock_guard<std::mutex>g(dm);return d.empty()?std::vector<DRect>{{0,0,1920,1080}}:d;}
-  void post(CGEventRef e){if(!e)return;CGEventSetIntegerValueField(e,kCGEventSourceUserData,MARK);CGEventPost(kCGHIDEventTap,e);CFRelease(e);}
+  // The sign-in window ignores mouse events made with CGEventCreateMouseEvent and events posted at the HID level.
+  // The old CGPostMouseEvent, and keys posted at the session level, are what Chrome Remote Desktop uses there.
+  void post(CGEventRef e){if(!e)return;CGEventSetIntegerValueField(e,kCGEventSourceUserData,MARK);CGEventPost(loginMode?kCGSessionEventTap:kCGHIDEventTap,e);CFRelease(e);}
+  void loginMouse(){CGPoint p=pos;bool l=btn[0],r=btn[1],m=btn[2];dispatch_async(dispatch_get_main_queue(),^{static bool first=true;if(first)CGSetLocalEventsSuppressionInterval(0);CGError e=CGPostMouseEvent(p,true,3,l,r,m);
+    if(first){first=false;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{CGEventRef c=CGEventCreate(nullptr);CGPoint q=c?CGEventGetLocation(c):CGPointMake(-1,-1);if(c)CFRelease(c);
+      logf("sign-in input: result %d, asked for %.0f,%.0f, pointer is at %.0f,%.0f",e,p.x,p.y,q.x,q.y);});}});}
   void setFlags(CGEventRef e){const uint64_t M=0x1F0000|0xFFFF;CGEventSetFlags(e,(CGEventFlags)((CGEventGetFlags(e)&~M)|flags|0x100));}
   void wake(){static uint64_t last=0;uint64_t t=nowUs();if(t-last>5000000){last=t;static IOPMAssertionID a=0;IOPMAssertionDeclareUserActivity(CFSTR("DeskLink input"),kIOPMUserActiveLocal,&a);}}
-  void moveTo(double x,double y,double dx,double dy)override{wake();pos={x,y};CGEventType t=btn[0]?kCGEventLeftMouseDragged:btn[1]?kCGEventRightMouseDragged:(btn[2]||btn[3]||btn[4])?kCGEventOtherMouseDragged:kCGEventMouseMoved;
+  void moveTo(double x,double y,double dx,double dy)override{wake();pos={x,y};if(loginMode)return loginMouse();CGEventType t=btn[0]?kCGEventLeftMouseDragged:btn[1]?kCGEventRightMouseDragged:(btn[2]||btn[3]||btn[4])?kCGEventOtherMouseDragged:kCGEventMouseMoved;
     CGEventRef e=CGEventCreateMouseEvent(src,t,pos,btn[0]?kCGMouseButtonLeft:btn[1]?kCGMouseButtonRight:kCGMouseButtonCenter);if(!e)return;
     CGEventSetIntegerValueField(e,kCGMouseEventDeltaX,lround(dx));CGEventSetIntegerValueField(e,kCGMouseEventDeltaY,lround(dy));setFlags(e);post(e);}
-  void button(int b,bool k)override{btn[b]=k;uint64_t t=nowUs();
+  void button(int b,bool k)override{btn[b]=k;if(loginMode)return loginMouse();uint64_t t=nowUs();
     if(k){bool again=b==clickBtn&&t-clickAt<NSEvent.doubleClickInterval*1e6&&fabs(pos.x-clickPos.x)<5&&fabs(pos.y-clickPos.y)<5;clicks=again?clicks+1:1;clickAt=t;clickPos=pos;clickBtn=b;}
     CGEventType ty=b==0?(k?kCGEventLeftMouseDown:kCGEventLeftMouseUp):b==1?(k?kCGEventRightMouseDown:kCGEventRightMouseUp):(k?kCGEventOtherMouseDown:kCGEventOtherMouseUp);
     CGEventRef e=CGEventCreateMouseEvent(src,ty,pos,(CGMouseButton)b);if(!e)return;CGEventSetIntegerValueField(e,kCGMouseEventClickState,clicks);setFlags(e);post(e);}
@@ -81,6 +87,7 @@ struct Mac:Platform{
   void stateChanged()override{if(loginMode)return;dispatch_async(dispatch_get_main_queue(),^{[app performSelector:@selector(refresh)];});}
 };
 static Mac*mac;
+static void watchScreens(){CGDisplayRegisterReconfigurationCallback([](CGDirectDisplayID,CGDisplayChangeSummaryFlags f,void*){if(!(f&kCGDisplayBeginConfigurationFlag))mac->refresh();},nullptr);}
 
 @implementation View
 -(instancetype)initWithFrame:(NSRect)r{self=[super initWithFrame:r];self.wantsLayer=YES;self.layer.backgroundColor=NSColor.blackColor.CGColor;video=[AVSampleBufferDisplayLayer new];video.videoGravity=AVLayerVideoGravityResizeAspect;[self.layer addSublayer:video];
@@ -169,13 +176,14 @@ static NSString*bootScript(bool on,int side){NSString*sh;
     sh=[NSString stringWithFormat:@"set -e; D=%@; mkdir -p \"$D\"; rm -rf \"$D/Horizons Connect.app\"; ditto %@ \"$D/Horizons Connect.app\"; install -m 600 -o root -g wheel %@ \"$D/desklink.key\"; printf %d > \"$D/side\"; chown -R root:wheel \"$D\"; chmod 755 \"$D\"; chmod -R go-w \"$D\"; install -m 644 -o root -g wheel %@ %@",q(LOGIN_DIR),q(NSBundle.mainBundle.bundlePath),q([support() stringByAppendingPathComponent:@"desklink.key"]),side,q(tmp),q(LOGIN_PLIST)];}
   else sh=[NSString stringWithFormat:@"rm -f '%@'; rm -rf '%@'",LOGIN_PLIST,LOGIN_DIR];
   NSString*esc=[[sh stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];return [NSString stringWithFormat:@"do shell script \"%@\" with prompt \"%@\" with administrator privileges",esc,on?@"Horizons Connect wants to start before sign-in.":@"Horizons Connect wants to stop starting before sign-in."];} // macOS asks for the password itself
--(void)bootToggle:(id)x{bool on=![NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST];[self refreshWindow];NSString*as=bootScript(on,(int)node->config().peerSide);if(!as)return;NSTask*t=[NSTask new];t.executableURL=[NSURL fileURLWithPath:@"/usr/bin/osascript"];
+static bool bootOld(){static bool old=[NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST]&&![NSFileManager.defaultManager contentsEqualAtPath:LOGIN_DIR@"/Horizons Connect.app/Contents/MacOS/HorizonsConnect" andPath:NSBundle.mainBundle.executablePath];return old&&!bootDone;}
+-(void)bootToggle:(id)x{bool on=bootOld()||![NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST];[self refreshWindow];NSString*as=bootScript(on,(int)node->config().peerSide);if(!as)return;NSTask*t=[NSTask new];t.executableURL=[NSURL fileURLWithPath:@"/usr/bin/osascript"];
   t.arguments=@[@"-e",as];
-  t.terminationHandler=^(NSTask*k){logf(k.terminationStatus?"start before sign-in was not changed":"start before sign-in is now %s",on?"on":"off");dispatch_async(dispatch_get_main_queue(),^{[self refreshWindow];});};NSError*e=nil;if(![t launchAndReturnError:&e])logf("%s",e.localizedDescription.UTF8String);}
+  t.terminationHandler=^(NSTask*k){if(!k.terminationStatus)bootDone=true;logf(k.terminationStatus?"start before sign-in was not changed":"start before sign-in is now %s",on?"on":"off");dispatch_async(dispatch_get_main_queue(),^{[self refreshWindow];});};NSError*e=nil;if(![t launchAndReturnError:&e])logf("%s",e.localizedDescription.UTF8String);}
 -(void)sidePick:(id)x{node->setPeerSide(Edge(side.indexOfSelectedItem&3));}
 -(void)refreshWindow{if(!mw)return;Config c=node->config();bool up=node->connected();st.stringValue=up?[NSString stringWithFormat:@"%@ %s",T(@"● Connected to",@"● متصل بـ"),node->peerName().c_str()]:T(@"○ Looking for the other computer…",@"○ بيدوّر على الجهاز التاني…");st.textColor=up?NSColor.systemGreenColor:NSColor.systemOrangeColor;
   dt.stringValue=up?[NSString stringWithFormat:@"%@  ·  %u Mbit/s  ·  %.1f ms  ·  %@",node->wired()?T(@"Cable",@"كابل"):@"Wi-Fi",node->linkMbps(),node->rttUs()/1000.,node->peerVersion()>=APP_VERSION?[NSString stringWithFormat:@"Windows %d.%d",node->peerVersion()/10,node->peerVersion()%10]:T(@"⚠︎ update the Windows copy",@"⚠︎ حدّث نسخة الويندوز")]:T(@"Connect the network cable and open Horizons Connect on the Windows PC.",@"وصّل كابل النت وافتح Horizons Connect على الويندوز.");
-  vb.enabled=up||win;vb.title=win?T(@"Close the other computer's screen",@"اقفل شاشة الجهاز التاني"):T(@"Open the other computer's screen",@"افتح شاشة الجهاز التاني");bool opt=[NSUserDefaults.standardUserDefaults boolForKey:@"net"];nb.title=opt?T(@"Stop internet over the cable",@"وقف النت عبر الكابل"):T(@"Get internet from the PC over the cable",@"شغّل النت من الويندوز عبر الكابل");nb.enabled=up||opt;bb.state=[NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST];
+  vb.enabled=up||win;vb.title=win?T(@"Close the other computer's screen",@"اقفل شاشة الجهاز التاني"):T(@"Open the other computer's screen",@"افتح شاشة الجهاز التاني");bool opt=[NSUserDefaults.standardUserDefaults boolForKey:@"net"];nb.title=opt?T(@"Stop internet over the cable",@"وقف النت عبر الكابل"):T(@"Get internet from the PC over the cable",@"شغّل النت من الويندوز عبر الكابل");nb.enabled=up||opt;bb.state=[NSFileManager.defaultManager fileExistsAtPath:LOGIN_PLIST];bb.title=bootOld()?T(@"⚠︎ Work before sign-in: click to update it",@"⚠︎ اشتغل قبل تسجيل الدخول: دوس عشان يتحدّث"):T(@"Work before sign-in (asks for this Mac's password)",@"اشتغل قبل تسجيل الدخول (هيطلب باسورد الماك)");
   int wasNet=netColor;nt.stringValue=!opt?@"":!up?T(@"Waiting for the PC…",@"في انتظار الويندوز…"):netAsked<=0?(node->peerVersion()<13?T(@"Needs version 1.3 on Windows.",@"محتاج نسخة 1.3 على الويندوز."):T(@"Connecting…",@"بيوصّل…")):mac->netReply==NET_FAILED?T(@"✕ Windows could not share its internet. See the log.",@"✕ الويندوز ماقدرش يشارك النت. بص في السجل."):cableHasInternetAddress()?T(@"● Internet is on over the cable",@"● النت شغال عبر الكابل"):T(@"Connecting…",@"بيوصّل…");
   netColor=[nt.stringValue hasPrefix:@"●"]?1:[nt.stringValue hasPrefix:@"✕"]?2:0;if(netColor!=wasNet)nt.textColor=netColor==1?NSColor.systemGreenColor:netColor==2?NSColor.systemRedColor:NSColor.secondaryLabelColor;
   if(stopB.hidden==node->streaming()||nt.hidden!=(nt.stringValue.length==0)){stopB.hidden=!node->streaming();nt.hidden=nt.stringValue.length==0;[mw setContentSize:mw.contentView.fittingSize];}eb.state=c.edgeSwitch;sb.state=c.swapMods;lb.state=SMAppService.mainAppService.status==SMAppServiceStatusEnabled;[side selectItemAtIndex:c.peerSide];bool a=tap!=nullptr,b=CGPreflightScreenCaptureAccess();if(p1.hidden!=a||p2.hidden!=b||permL.hidden!=(a&&b)){p1.hidden=a;p2.hidden=b;permL.hidden=a&&b;[mw setContentSize:mw.contentView.fittingSize];}}
@@ -189,14 +197,14 @@ static NSString*bootScript(bool on,int side){NSString*sh;
   NSArray*old=[NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier?:@""];for(NSRunningApplication*r in old)if(r.processIdentifier!=getpid()){[r terminate];for(int i=0;i<60&&kill(r.processIdentifier,0)==0;i++)usleep(50000);}
   mac=new Mac;node=new Node(*mac,cfg);bool ok=false;for(int i=0;i<40&&!(ok=node->start());i++)usleep(250000);if(!ok){ // the sign-in copy may still be letting go of the port
     NSAlert*a=[NSAlert new];a.messageText=T(@"Horizons Connect is already running.",@"Horizons Connect شغال بالفعل.");[a runModal];[NSApp terminate:nil];return;}
-  CGDisplayRegisterReconfigurationCallback([](CGDirectDisplayID,CGDisplayChangeSummaryFlags f,void*){if(!(f&kCGDisplayBeginConfigurationFlag))mac->refresh();},nullptr);
+  watchScreens();
   item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];item.menu=[NSMenu new];item.menu.delegate=self;[self refresh];
   if(!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt:@YES}))logf("waiting for Accessibility permission");
   if(!CGPreflightScreenCaptureAccess())CGRequestScreenCaptureAccess();
   if(![u boolForKey:@"loginAsked"]){[u setBool:YES forKey:@"loginAsked"];NSError*e=nil;if(![SMAppService.mainAppService registerAndReturnError:&e])logf("start at login failed: %s",e.localizedDescription.UTF8String);}
   NSString*here=NSBundle.mainBundle.bundlePath;SMAppService*ls=SMAppService.mainAppService;if(ls.status==SMAppServiceStatusEnabled&&![[u stringForKey:@"loginPath"] isEqual:here]){[ls unregisterAndReturnError:nil];[ls registerAndReturnError:nil];}[u setObject:here forKey:@"loginPath"];
   NSAppleEventDescriptor*ev=NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;bool atLogin=ev.eventID==kAEOpenApplication&&[ev paramDescriptorForKeyword:keyAEPropData].enumCodeValue==keyAELaunchedAsLogInItem;netAsked=-1;[self buildWindow];if([u boolForKey:@"testViewer"])[NSTimer scheduledTimerWithTimeInterval:3 repeats:NO block:^(NSTimer*){[self toggleViewer:nil];[NSTimer scheduledTimerWithTimeInterval:9 repeats:NO block:^(NSTimer*){logf("test: %s",win?"viewer open, pressing its close button":"viewer did not open");if(view)[view->closeB performClick:nil];[NSTimer scheduledTimerWithTimeInterval:2 repeats:NO block:^(NSTimer*){logf("test: viewer is %s",win?"STILL OPEN":"closed");}];}];}];if(!atLogin)[self showMain:nil];
-  timer=[NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer*){[view tick];[self netTick];mac->pollClip();if(!tap&&AXIsProcessTrusted()&&startTap())[self refresh];[self title];}];logf("started");}
+  timer=[NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer*){[view tick];[self netTick];headlessTick(false);mac->host.check();mac->pollClip();if(!tap&&AXIsProcessTrusted()&&startTap())[self refresh];[self title];}];logf("started");}
 -(void)refresh{bool up=node->connected();item.button.image=[NSImage imageWithSystemSymbolName:up?(node->controlling()?@"cursorarrow.motionlines":@"rectangle.connected.to.line.below"):@"cable.connector.slash" accessibilityDescription:@"Horizons Connect"];if(!item.button.image)item.button.title=up?@"DL ●":@"DL ○";
   Config c=node->config();NSUserDefaults*u=NSUserDefaults.standardUserDefaults;[u setInteger:c.peerSide forKey:@"side"];[u setBool:c.edgeSwitch forKey:@"edge"];[u setBool:c.swapMods forKey:@"swap"];if(!up&&win)[self title];[self refreshWindow];}
 -(void)title{if(mw.visible)[self refreshWindow];if(win)win.title=node->connected()?[NSString stringWithFormat:@"%s — %.1f ms — ⌃⌥R",node->peerName().c_str(),node->rttUs()/1000.]:T(@"Waiting for the other computer…",@"في انتظار الجهاز التاني…");}
@@ -227,14 +235,28 @@ static NSString*bootScript(bool on,int side){NSString*sh;
 -(void)windowWillClose:(NSNotification*)n{node->closeViewer();view=nil;win.delegate=nil;win=nil;mac->audio.stop();[self refresh];}
 -(void)applicationWillTerminate:(NSNotification*)n{if(node){node->returnControl();node->closeViewer();node->stop();}}
 @end
+static int headlessTest(){ // pretend there is no monitor: virtual screen, picture from it, then back to normal
+  [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];static ScreenHost h;static std::atomic<int>out{0};static CGDirectDisplayID was=CGMainDisplayID();static int t=0;logf("test: main screen %u",was);
+  [NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer*){t++;if(t<24){headlessTick(true);h.check();}
+    if(t==1)h.start(1920,1080,60,[](double){return 60000000;},[](std::vector<uint8_t>&&,bool,uint64_t){out++;},[](const uint8_t*,size_t){});
+    if(t==23){CGRect r=CGDisplayBounds(CGMainDisplayID());logf("test: main screen %u (%.0fx%.0f), captured %d, encoded %d",CGMainDisplayID(),r.size.width,r.size.height,h.frames(),out.load());}
+    if(t==24){headlessTick(false);out=0;}if(t>24)h.check();if(t==36){logf("test: back on screen %u, captured %d, encoded %d",CGMainDisplayID(),h.frames(),out.load());h.stop();}if(t==37)exit(0);}];
+  [NSApp run];return 0;}
+static int inputTest(){loginMode=false;logf("test: input as at the sign-in window");loginMode=true;static Mac m;CGEventRef c=CGEventCreate(nullptr);static CGPoint p=CGEventGetLocation(c);CFRelease(c);static CGPoint q;static bool shift;double d=p.x>100?-40:40;
+  m.moveTo(p.x+d,p.y,d,0);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{CGEventRef e=CGEventCreate(nullptr);q=CGEventGetLocation(e);CFRelease(e);m.key(0xE1,true,false);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{shift=CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskShift;m.key(0xE1,false,false);m.moveTo(p.x,p.y,-d,0);
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{loginMode=false;logf("test: pointer moved %.0f of %.0f, key %s",q.x-p.x,d,shift?"arrived":"did not arrive");exit(0);});});});
+  [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];[NSApp run];return 0;}
 static int runAtLoginWindow(){ // active only while nobody is signed in
   loginMode=true;Config cfg;if(!loadKey(cfg.key)){logf("sign-in copy: no key");sleep(60);return 1;}cfg.name=NSHost.currentHost.localizedName.UTF8String?:"Mac";NSString*sd=[NSString stringWithContentsOfFile:LOGIN_DIR@"/side" encoding:NSUTF8StringEncoding error:nil];cfg.peerSide=Edge(sd.intValue&3);
-  [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];mac=new Mac;node=new Node(*mac,cfg);static bool on=false;
+  [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];mac=new Mac;node=new Node(*mac,cfg);static bool on=false;watchScreens();static IOPMAssertionID up=0;IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,kIOPMAssertionLevelOn,CFSTR("Horizons Connect at the sign-in window"),&up);
   [NSTimer scheduledTimerWithTimeInterval:.5 repeats:YES block:^(NSTimer*){uid_t uid=0;NSString*u=CFBridgingRelease(SCDynamicStoreCopyConsoleUser(nullptr,&uid,nullptr));bool want=!u.length||[u isEqual:@"loginwindow"];
-    if(want&&!on){on=node->start();if(on)logf("waiting at the sign-in window (input access: %s)",AXIsProcessTrusted()?"yes":"no");}else if(!want&&on){on=false;node->stop();logf("someone signed in, handing over");}if(on&&!tap)startTap();}];
+    if(want&&!on){on=node->start();if(on)logf("waiting at the sign-in window (input access: %s)",AXIsProcessTrusted()?"yes":"no");}else if(!want&&on){on=false;node->stop();headlessStop();logf("someone signed in, handing over");}if(on){headlessTick(false);mac->host.check();mac->refresh();}}]; // no event tap here: it would take our own CGPostMouseEvent moves for a local mouse
   [NSApp run];return 0;}
 int main(int c,char**v){@autoreleasepool{
   if(c==2&&!strcmp(v[1],"--login")){if(geteuid())return 1;return runAtLoginWindow();}
+  if(c==2&&!strcmp(v[1],"--inputtest"))return inputTest();
+  if(c==2&&!strcmp(v[1],"--headlesstest"))return headlessTest();
   if(c==2&&!strcmp(v[1],"--selftest"))return videoSelfTest();
   if(c==3&&!strcmp(v[1],"--boot-script")){puts(bootScript(!strcmp(v[2],"on"),0).UTF8String);return 0;}
   if(c==3&&!strcmp(v[1],"--export")){NSString*e=exportTo(@(v[2]));if(e)fprintf(stderr,"%s\n",e.UTF8String);return e?1:0;}

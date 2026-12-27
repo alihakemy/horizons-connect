@@ -8,19 +8,19 @@ swift assets/icon.swift $O && iconutil -c icns $O/AppIcon.iconset -o $O/AppIcon.
 pids=()
 (cd win && $X-windres app.rc -O coff -o ../$O/app.o) & pids+=($!)
 for f in win/main win/video win/audio win/internet core/node; do $X-g++ $WF -c $f.cpp -o $O/$(basename $f).obj & pids+=($!); done
-for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore & pids+=($!); done
+for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore -Wl,-sectcreate,__CGPreLoginApp,__cgpreloginapp,/dev/null & pids+=($!); done
 for p in "${pids[@]}"; do wait $p; done
 $X-g++ -municode -mwindows -static -s $O/*.obj $O/app.o -o $O/HorizonsConnect.exe -lws2_32 -liphlpapi -lbcrypt -ld3d11 -ldxgi -lmfplat -lmf -lmfuuid -lwmcodecdspuuid -lstrmiids -lole32 -loleaut32 -luuid -lwinmm -lgdi32 -lshell32 -ladvapi32
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 rm -f "$A/Contents/MacOS/HorizonsConnect" # never overwrite a running program in place: macOS kills it
 lipo -create $O/DeskLink-arm64 $O/DeskLink-x86_64 -output "$A/Contents/MacOS/HorizonsConnect"
-cp mac/Info.plist "$A/Contents/"; cp $O/HorizonsConnect.exe "$A/Contents/Resources/"; cp $O/AppIcon.icns "$A/Contents/Resources/"
+cp mac/Info.plist "$A/Contents/"; cp $O/HorizonsConnect.exe "$A/Contents/Resources/"; cp $O/AppIcon.icns LICENSE "$A/Contents/Resources/"
 # A real identity keeps the macOS permissions across rebuilds; ad-hoc is the fallback.
 ID=$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID Application/{print $2; exit}')
 [ -n "${RELEASE:-}" ] && ID=- # public builds: a personal certificate would publish its owner's email address
 codesign --force --timestamp=none -s "${ID:--}" "$A"
 if [ -n "${RELEASE:-}" ]; then # downloads for GitHub, without any pairing key
-  R=release; mkdir -p $R; rm -f $R/*; cp $O/HorizonsConnect.exe $R/; ditto -c -k --norsrc --noextattr --keepParent "$A" $R/HorizonsConnect-mac.zip
+  R=release; mkdir -p $R; rm -f $R/*; cp $O/HorizonsConnect.exe $R/; cp LICENSE $R/LICENSE.txt; ditto -c -k --norsrc --noextattr --keepParent "$A" $R/HorizonsConnect-mac.zip
   (cd $R && shasum -a 256 * > SHA256.txt); echo "Built $R"; exit 0
 fi
 "$A/Contents/MacOS/HorizonsConnect" --export "$PWD/dist"

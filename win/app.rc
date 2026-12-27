@@ -1,3 +1,26 @@
 #include <winuser.h>
 1 RT_MANIFEST "app.manifest"
 2 ICON "../assets/app.ico"
+1 VERSIONINFO
+FILEVERSION 1,4,0,0
+PRODUCTVERSION 1,4,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Horizons Connect"
+      VALUE "ProductName", "Horizons Connect"
+      VALUE "FileVersion", "1.4"
+      VALUE "ProductVersion", "1.4"
+      VALUE "OriginalFilename", "HorizonsConnect.exe"
+      VALUE "LegalCopyright", "Copyright (c) 2026 alihakemy. MIT License."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

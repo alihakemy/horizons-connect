@@ -16,6 +16,7 @@ Start with the Mac app: it creates the pairing key that Windows needs.
 
 - **Shared mouse and keyboard.** Push the pointer past the edge of one screen and it appears on the other computer. Copied text comes along.
 - **Remote desktop both ways.** See and control the other computer's main screen, with sound.
+- **Works before sign-in and without a monitor.** Control a Mac from its sign-in window, even with no screen attached.
 - **Internet over the cable.** One button lets the Mac use the PC's internet connection.
 - **Automatic.** Starts with both computers and reconnects by itself. Uses the cable first and Wi-Fi as a fallback.
 - **Private.** Traffic is encrypted (ChaCha20-Poly1305) with a key that only your two computers have.
@@ -48,7 +49,8 @@ To update Windows later, open the newer `HorizonsConnect.exe`. It keeps the inst
 - While a Mac password field is active, macOS can hide the keyboard from the app.
 - Remote desktop shows the main display only. The clipboard carries text only.
 - *Internet over the cable* uses Windows Internet Connection Sharing. The PC needs its own internet, for example Wi-Fi.
-- *Work before sign-in* (Mac) is experimental. It installs a copy in `/Library/Application Support/HorizonsConnect` and a file in `/Library/LaunchAgents`; untick it to remove both. It cannot run before a FileVault disk is unlocked.
+- *Work before sign-in* (Mac) lets the PC control the Mac at its sign-in window. It installs a copy in `/Library/Application Support/HorizonsConnect` and a file in `/Library/LaunchAgents`; untick it to remove both. After updating the Mac app, click the box again to update that copy. It cannot run before a FileVault disk is unlocked.
+- A Mac with no monitor gets a virtual 1920×1080 screen until one is connected. This uses an undocumented macOS feature, so a future macOS version could break it.
 
 ## How it works
 
@@ -67,7 +69,7 @@ The Windows program is cross-compiled. `test/test.cpp` runs two computers agains
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The Windows program also contains the GCC and MinGW-w64 runtime libraries, which have their own licenses.
 
 ## More from the same developer
 
@@ -90,6 +92,7 @@ Anonymous questions and ask-me-anything.
 - **ماوس وكيبورد مشترك:** حرّك الماوس لحافة الشاشة ينتقل للجهاز التاني، والنص المنسوخ بيتنقل معاه.
 - **شاشة الجهاز التاني:** اعرضها واتحكم فيها من الناحيتين، بالصوت.
 - **نت عبر الكابل:** زرار واحد يخلي الماك ياخد النت من الويندوز.
+- **من غير شاشة وقبل تسجيل الدخول:** تقدر تتحكم في الماك من الويندوز على شاشة الدخول، حتى لو مفيش شاشة متوصلة بيه.
 - **تلقائي:** بيشتغل مع بداية الجهازين ويتوصل لوحده.
 - **مشفّر:** بمفتاح موجود على جهازيك بس.
 
@@ -106,6 +109,9 @@ Anonymous questions and ask-me-anything.
 - **Ctrl+Alt+R:** فتح وقفل شاشة الجهاز التاني.
 - **Ctrl+Alt+X:** رجوع التحكم فورًا وقفل الشاشة.
 - **Ctrl+Alt+L:** تشغيل ووقف التنقل من الحافة.
+
+### الترخيص
+المشروع برخصة [MIT](LICENSE): مسموح لأي حد يستخدمه ويعدّله وينشره، بشرط يسيب نص الرخصة.
 
 ### تطبيقاتنا التانية
 **AskVibes**، أسئلة مجهولة واسألني أي حاجة: [App Store](https://apps.apple.com/app/id6836278016) · [Google Play](https://play.google.com/store/apps/details?id=com.hakemy.askhakemyvibes) · [askvibes.com](https://askvibes.com)

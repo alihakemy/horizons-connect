@@ -33,7 +33,7 @@ static_assert(sizeof(Ev)==12,"wire size");
 enum{DOWN=1,REPEAT=2};              // EV_KEY / EV_BTN flags
 enum{BTN_L=0,BTN_R=1,BTN_M=2,BTN_4=3,BTN_5=4};
 
-static const int APP_VERSION=13;      // 13 = 1.3, shown on both computers
+static const int APP_VERSION=14;      // 14 = 1.4, shown on both computers
 enum{NET_OFF=0,NET_ON=1,NET_OK=2,NET_FAILED=3,NET_RENEW=4}; // EV_NET: internet over the cable
 uint64_t nowUs();
 void logf(const char*fmt,...);      // implemented by each app

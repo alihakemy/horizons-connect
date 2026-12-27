@@ -54,13 +54,13 @@ CMSampleBufferRef AnnexB::convert(const std::vector<uint8_t>&f){
   return sb;}
 
 // ---------- screen + sound capture
-@interface Grab:NSObject<SCStreamOutput,SCStreamDelegate>{@public Encoder enc;CVPixelBufferRef last;bool wantKey,dead,late;std::function<void(const uint8_t*,size_t)>audio;SCStream*stream;dispatch_queue_t vq,aq;}@end
+@interface Grab:NSObject<SCStreamOutput,SCStreamDelegate>{@public Encoder enc;CVPixelBufferRef last;bool wantKey,dead,late,broken;std::atomic<int>got;CGDirectDisplayID disp;CGSize size;uint64_t began;std::function<void(const uint8_t*,size_t)>audio;SCStream*stream;dispatch_queue_t vq,aq;}@end
 @implementation Grab
 // At most two frames in flight: when the cable is slower than the screen, skip frames instead of falling behind.
 -(void)push{if(dead||!last)return;if(enc.busy>=2){if(!late){late=true;__weak Grab*w=self;dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_MSEC),vq,^{Grab*g=w;if(g){g->late=false;[g push];}});}return;}bool k=wantKey;wantKey=false;enc.encode(last,k,nowUs());}
 -(void)stream:(SCStream*)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)t{
   if(dead)return;
-  if(t==SCStreamOutputTypeScreen){CVPixelBufferRef p=CMSampleBufferGetImageBuffer(sb);if(!p)return;
+  if(t==SCStreamOutputTypeScreen){CVPixelBufferRef p=CMSampleBufferGetImageBuffer(sb);if(!p)return;got++;
     if(last)CVPixelBufferRelease(last);last=CVPixelBufferRetain(p);[self push];return;}
   if(t!=SCStreamOutputTypeAudio)return;
   size_t need=0;CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sb,&need,nullptr,0,nullptr,nullptr,0,nullptr);if(!need)return;
@@ -71,22 +71,23 @@ CMSampleBufferRef AnnexB::convert(const std::vector<uint8_t>&f){
     if(l->mBuffers[bi].mDataByteSize<n*nc*4)continue;
     for(CMItemCount i=0;i<n;i++){float v=std::max(-1.f,std::min(1.f,f[i*nc+off]));any|=v!=0;o[2*i+c]=(int16_t)(v*32767);}}
   CFRelease(bb);if(any)audio((uint8_t*)o.data(),o.size()*2);}
--(void)stream:(SCStream*)s didStopWithError:(NSError*)e{logf("screen capture stopped: %s",e.localizedDescription.UTF8String);}
+-(void)stream:(SCStream*)s didStopWithError:(NSError*)e{logf("screen capture stopped: %s",e.localizedDescription.UTF8String);broken=true;}
 @end
 static Grab*cur;static dispatch_queue_t hostQ(){static dispatch_queue_t q=dispatch_queue_create("desklink.host",dispatch_queue_attr_make_with_qos_class(nil,QOS_CLASS_USER_INTERACTIVE,0));return q;}
-static uint64_t gen;
+static uint64_t gen,tried;static std::function<void()>again; // set while someone is watching
+static CGSize mainSize(){return CGDisplayBounds(CGMainDisplayID()).size;}
 static bool br100(int bitrate){return bitrate<=30000000;} // slow link: 60 frames a second at most
 static void teardown(){Grab*g=cur;cur=nil;if(!g)return;SCStream*s=g->stream;
   dispatch_sync(g->vq,^{g->dead=true;g->enc.stop();if(g->last)CVPixelBufferRelease(g->last);g->last=nullptr;});
   [s stopCaptureWithCompletionHandler:^(NSError*){(void)g;}];}
 void ScreenHost::start(int mw,int mh,int fps,std::function<int(double)>bitrate,EncodedFn video,std::function<void(const uint8_t*,size_t)>audio){
-  dispatch_async(hostQ(),^{teardown();uint64_t my=++gen;
+  dispatch_async(hostQ(),^{teardown();uint64_t my=++gen;tried=nowUs();again=[=]{ScreenHost().start(mw,mh,fps,bitrate,video,audio);};
   [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent*c,NSError*e){dispatch_async(hostQ(),^{
     if(my!=gen)return;if(!c){logf("cannot capture the screen (allow Screen Recording): %s",e.localizedDescription.UTF8String);return;}
     SCDisplay*d=nil;for(SCDisplay*x in c.displays)if(x.displayID==CGMainDisplayID())d=x;if(!d)return;
     CGDisplayModeRef m=CGDisplayCopyDisplayMode(d.displayID);double w=CGDisplayModeGetPixelWidth(m),h=CGDisplayModeGetPixelHeight(m);CGDisplayModeRelease(m);
     double k=std::min({1.,std::max(mw,640)/w,std::max(mh,360)/h,3840/w,2160/h});int W=(int)(w*k)&~1,H=(int)(h*k)&~1,hz=(int)lround([NSScreen mainScreen].maximumFramesPerSecond),F=std::min({fps,hz>0?hz:60,(double)W*H>2560.*1600||br100(bitrate((double)W*H))?60:120});
-    Grab*g=[Grab new];g->wantKey=true;g->audio=audio;auto qa=dispatch_queue_attr_make_with_qos_class(nil,QOS_CLASS_USER_INTERACTIVE,0);
+    Grab*g=[Grab new];g->wantKey=true;g->disp=d.displayID;g->size=mainSize();g->began=nowUs();g->audio=audio;auto qa=dispatch_queue_attr_make_with_qos_class(nil,QOS_CLASS_USER_INTERACTIVE,0);
     g->vq=dispatch_queue_create("desklink.video",qa);g->aq=dispatch_queue_create("desklink.audio",qa);
     int br=bitrate((double)W*H);if(!g->enc.start(W,H,F,br,video))return;
     SCStreamConfiguration*f=[SCStreamConfiguration new];f.width=W;f.height=H;f.minimumFrameInterval=CMTimeMake(1,F);f.queueDepth=4;f.showsCursor=NO;
@@ -96,7 +97,11 @@ void ScreenHost::start(int mw,int mh,int fps,std::function<int(double)>bitrate,E
     [g->stream addStreamOutput:g type:SCStreamOutputTypeScreen sampleHandlerQueue:g->vq error:nil];
     [g->stream addStreamOutput:g type:SCStreamOutputTypeAudio sampleHandlerQueue:g->aq error:nil];cur=g;
     [g->stream startCaptureWithCompletionHandler:^(NSError*e2){if(e2)logf("screen capture failed: %s",e2.localizedDescription.UTF8String);else logf("streaming %dx%d at %d fps, up to %d Mbit/s",W,H,F,br/1000000);}];});}];});}
-void ScreenHost::stop(){dispatch_async(hostQ(),^{gen++;teardown();});}
+void ScreenHost::stop(){dispatch_async(hostQ(),^{gen++;again=nullptr;teardown();});}
+// Start again when the screen was changed, unplugged or never gave a picture.
+void ScreenHost::check(){dispatch_async(hostQ(),^{static int fails;Grab*g=cur;if(g&&g->got)fails=0;if(!again||nowUs()-tried<(3000000ull<<fails))return;CGSize z=mainSize();
+  if(g&&!g->broken&&g->got&&g->disp==CGMainDisplayID()&&CGSizeEqualToSize(z,g->size))return;if(g&&!g->broken&&!g->got)logf("no picture from the screen, starting the capture again");if(fails<4)fails++;auto f=again;f();});}
+int ScreenHost::frames(){__block int n=0;dispatch_sync(hostQ(),^{if(cur)n=cur->got;});return n;}
 void ScreenHost::keyframe(){dispatch_async(hostQ(),^{Grab*g=cur;if(!g)return;dispatch_async(g->vq,^{if(g->dead)return;g->wantKey=true;[g push];});});}
 
 // ---------- sound playback: small ring, about 15 ms deep
