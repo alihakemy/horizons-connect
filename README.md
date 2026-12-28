@@ -14,7 +14,8 @@ Start with the Mac app: it creates the pairing key that Windows needs.
 
 ## What it does
 
-- **Shared mouse and keyboard.** Push the pointer past the edge of one screen and it appears on the other computer. Copied text comes along.
+- **Shared mouse and keyboard.** Push the pointer past the edge of one screen and it appears on the other computer.
+- **Shared clipboard.** Copy text, formatted text, pictures, files or folders on one computer and paste them on the other.
 - **Windows shortcuts on the Mac.** While the PC controls the Mac, Ctrl+C, Alt+Tab, Alt+Shift, Alt+F4, Home/End, Win+arrows and more work as they do on Windows.
 - **Remote desktop both ways.** See and control the other computer's main screen, with sound.
 - **Works before sign-in and without a monitor.** Control a Mac from its sign-in window, even with no screen attached.
@@ -68,7 +69,9 @@ Win plus any other key sends the Mac's own Control key. Win+L always locks the P
 
 - Windows admin prompts, the Windows lock screen and Ctrl+Alt+Del must be handled on the PC itself.
 - While a Mac password field is active, macOS can hide the keyboard from the app.
-- Remote desktop shows the main display only. The clipboard carries text only.
+- Remote desktop shows the main display only.
+- Copies up to 100 MB are sent at once. Bigger ones are sent when you move to the other computer or have its screen open; paste when the progress in the window reaches the end. Cut files are copied, never removed from the first computer. Passwords marked as private by a password manager are not sent. Both computers need version 1.6.
+- Received files are kept in a cache folder until a few newer ones arrive (`~/Library/Caches/DeskLink/Clipboard` on the Mac, `%LOCALAPPDATA%\HorizonsConnect\Clipboard` on Windows).
 - *Internet over the cable* uses Windows Internet Connection Sharing. The PC needs its own internet, for example Wi-Fi.
 - *Work before sign-in* (Mac) lets the PC control the Mac at its sign-in window. It installs a copy in `/Library/Application Support/HorizonsConnect` and a file in `/Library/LaunchAgents`; untick it to remove both. After updating the Mac app, click the box again to update that copy. It cannot run before a FileVault disk is unlocked.
 - A Mac with no monitor gets a virtual 1920×1080 screen until one is connected. This uses an undocumented macOS feature, so a future macOS version could break it.
@@ -86,7 +89,7 @@ brew install mingw-w64
 ./build.sh
 ```
 
-The Windows program is cross-compiled. `test/test.cpp` runs two computers against each other on one Mac, and `test/winkeys.cpp` checks every Windows shortcut.
+The Windows program is cross-compiled. `test/test.cpp` and `test/clip.cpp` run two computers against each other on one Mac, and `test/winkeys.cpp` checks every Windows shortcut.
 
 ## License
 
@@ -110,7 +113,8 @@ Anonymous questions and ask-me-anything.
 **ماوس وكيبورد واحد للماك والويندوز، مع Remote Desktop سريع، عبر كابل نت عادي.** من غير حساب ولا سيرفر ولا كتابة IP.
 
 ### المميزات
-- **ماوس وكيبورد مشترك:** حرّك الماوس لحافة الشاشة ينتقل للجهاز التاني، والنص المنسوخ بيتنقل معاه.
+- **ماوس وكيبورد مشترك:** حرّك الماوس لحافة الشاشة ينتقل للجهاز التاني.
+- **نسخ ولصق بين الجهازين:** انسخ نص أو صورة أو ملفات أو فولدرات على جهاز والصقها على التاني. محتاج نسخة 1.6 على الجهازين.
 - **اختصارات الويندوز على الماك:** Ctrl+C وAlt+Tab وAlt+Shift لتبديل اللغة وAlt+F4 وWin+الأسهم وغيرهم بيشتغلوا على الماك زي الويندوز.
 - **شاشة الجهاز التاني:** اعرضها واتحكم فيها من الناحيتين، بالصوت.
 - **نت عبر الكابل:** زرار واحد يخلي الماك ياخد النت من الويندوز.

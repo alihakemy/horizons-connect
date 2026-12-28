@@ -9,13 +9,13 @@ void logf(const char*f,...){va_list a;va_start(a,f);printf("   log: ");vprintf(f
 static int bad=0;
 #define CHECK(c,...) do{bool ok_=(c);printf("%s ",ok_?"ok  ":"FAIL");printf(__VA_ARGS__);puts("");if(!ok_)bad++;}while(0)
 struct Fake:Platform{std::vector<DRect>d{{0,0,1920,1080}};std::atomic<int>moves{0},btn{0},clips{0},vids{0},toggles{0},idr{0};std::atomic<uint64_t>lastMove{0},vbytes{0};
-  std::mutex m;std::vector<std::pair<int,bool>>keys;double x=0,y=0,wx=0,wy=0;bool cap=false;std::string clip,got;std::atomic<bool>stream{false};std::atomic<int64_t>vlat{0};double scale=1;
+  std::mutex m;std::vector<std::pair<int,bool>>keys;double x=0,y=0,wx=0,wy=0;bool cap=false;Clip got;std::string dir;std::atomic<bool>stream{false};std::atomic<int64_t>vlat{0};double scale=1;
   std::vector<DRect>displays()override{return d;}double deltaScale()override{return scale;}
   void moveTo(double a,double b,double,double)override{x=a;y=b;lastMove=nowUs();moves++;}
   void button(int,bool k)override{btn+=k?1:-1;}void wheel(int,int)override{}
   void key(int h,bool k,bool)override{std::lock_guard<std::mutex>g(m);keys.push_back({h,k});}
   void setCaptured(bool c)override{cap=c;}void warp(double a,double b)override{wx=a;wy=b;}
-  std::string clipboardIfChanged()override{auto s=clip;clip.clear();return s;}void setClipboard(const std::string&s)override{got=s;clips++;}
+  std::string clipDir()override{return dir;}void setClip(Clip&&c)override{{std::lock_guard<std::mutex>g(m);got=std::move(c);}clips++;}
   void startStream(int,int,int)override{stream=true;}void stopStream()override{stream=false;}void requestKeyframe()override{idr++;}void toggleViewer()override{toggles++;}
   void onVideo(std::vector<uint8_t>&&f,bool,uint64_t ts)override{vids++;vbytes+=f.size();vlat+=(int64_t)(nowUs()-ts);}};
 template<class F>bool wait(F f,int ms=3000){for(int i=0;i<ms;i++){if(f())return true;std::this_thread::sleep_for(std::chrono::milliseconds(1));}return f();}
@@ -33,12 +33,11 @@ int main(){
   Node A(a,ca);auto B=std::make_unique<Node>(b,cb);uint64_t t0=nowUs();CHECK(A.start()&&B->start(),"start");
   CHECK(wait([&]{return A.connected()&&B->connected();}),"found each other and connected in %.0f ms",(nowUs()-t0)/1e3);
   {Fake z;Config cz=cb;cz.port=47913;cz.key[0]^=1;Node Z(z,cz);Z.start();std::this_thread::sleep_for(std::chrono::milliseconds(900));CHECK(!Z.connected()&&A.connected(),"wrong key cannot connect");}
-  a.clip=std::string(100000,'x')+"مرحبا";
+  {auto c=std::make_shared<Clip>();c->text=std::string(100000,'x')+"مرحبا";wait([&]{return A.peerVersion()&&B->peerVersion();});b.dir="/nonexistent";uint64_t t=nowUs();A.localClip(c);CHECK(wait([&]{return b.clips==1;})&&b.got.text==c->text,"copied text arrives at once (%.1f ms)",(nowUs()-t)/1e3);}
   A.localMove(1000,500,5,0);CHECK(!a.cap,"middle of the screen stays local");
   A.localButton(0,true);A.localMove(1919,540,5,0);CHECK(!a.cap,"dragging does not cross");A.localButton(0,false);
   CHECK(A.localMove(1919,540,5,0)&&a.cap,"crosses at the right edge");
   CHECK(wait([&]{return b.moves>0;})&&b.x<5&&fabs(b.y-720)<3,"enters the peer at its left edge (%.0f,%.0f)",b.x,b.y);
-  CHECK(wait([&]{return b.clips==1;})&&b.got.size()==100010,"clipboard text carried over");
   std::vector<double>lat;for(int i=0;i<2000;i++){int m=b.moves;uint64_t s=nowUs();A.localMove(0,0,i%2?1:2,0);while(b.moves==m&&nowUs()-s<100000){}lat.push_back((double)(b.lastMove-s));std::this_thread::sleep_for(std::chrono::microseconds(500));}
   std::sort(lat.begin(),lat.end());printf("     mouse delivery: median %.0f us, 99%% %.0f us, worst %.0f us\n",lat[1000],lat[1980],lat[1999]);CHECK(lat[1980]<2000,"99%% of moves under 2 ms");
   CHECK(fabs(b.x-3001)<3||b.x==2559,"no motion lost (x=%.0f)",b.x);

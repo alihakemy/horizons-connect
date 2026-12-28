@@ -7,10 +7,10 @@ MF="-std=c++17 -fobjc-arc -O2 -mmacosx-version-min=13.0 -Wall -Wno-missing-brace
 swift assets/icon.swift $O && iconutil -c icns $O/AppIcon.iconset -o $O/AppIcon.icns && cp $O/app.ico assets/app.ico
 pids=()
 (cd win && $X-windres app.rc -O coff -o ../$O/app.o) & pids+=($!)
-for f in win/main win/video win/audio win/internet core/node; do $X-g++ $WF -c $f.cpp -o $O/$(basename $f).obj & pids+=($!); done
-for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore -framework Carbon -framework ApplicationServices -Wl,-sectcreate,__CGPreLoginApp,__cgpreloginapp,/dev/null & pids+=($!); done
+for f in win/main win/video win/audio win/internet win/clipboard core/node core/clip; do $X-g++ $WF -c $f.cpp -o $O/$(basename $f).obj & pids+=($!); done
+for a in arm64 x86_64; do clang++ $MF -arch $a mac/*.mm core/node.cpp core/clip.cpp -o $O/DeskLink-$a -framework Cocoa -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework AudioToolbox -framework IOKit -framework ServiceManagement -framework SystemConfiguration -framework QuartzCore -framework Carbon -framework ApplicationServices -Wl,-sectcreate,__CGPreLoginApp,__cgpreloginapp,/dev/null & pids+=($!); done
 for p in "${pids[@]}"; do wait $p; done
-$X-g++ -municode -mwindows -static -s $O/*.obj $O/app.o -o $O/HorizonsConnect.exe -lws2_32 -liphlpapi -lbcrypt -ld3d11 -ldxgi -lmfplat -lmf -lmfuuid -lwmcodecdspuuid -lstrmiids -lole32 -loleaut32 -luuid -lwinmm -lgdi32 -lshell32 -ladvapi32
+$X-g++ -municode -mwindows -static -s $O/*.obj $O/app.o -o $O/HorizonsConnect.exe -lws2_32 -liphlpapi -lbcrypt -ld3d11 -ldxgi -lmfplat -lmf -lmfuuid -lwmcodecdspuuid -lstrmiids -lole32 -lwindowscodecs -loleaut32 -luuid -lwinmm -lgdi32 -lshell32 -ladvapi32
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 rm -f "$A/Contents/MacOS/HorizonsConnect" # never overwrite a running program in place: macOS kills it
 lipo -create $O/DeskLink-arm64 $O/DeskLink-x86_64 -output "$A/Contents/MacOS/HorizonsConnect"

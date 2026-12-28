@@ -2,8 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.desklink.app</string><key>CFBundleName</key><string>Horizons Connect</string><key>CFBundleDisplayName</key><string>Horizons Connect</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleExecutable</key><string>HorizonsConnect</string>
-<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.5</string><key>CFBundleVersion</key><string>5</string><key>NSHumanReadableCopyright</key><string>Copyright © 2026 alihakemy. MIT License.</string>
+<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1.6</string><key>CFBundleVersion</key><string>6</string><key>NSHumanReadableCopyright</key><string>Copyright © 2026 alihakemy. MIT License.</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Horizons Connect finds and talks to your other computer over the cable.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Horizons Connect shows this Mac's screen on your other computer.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Horizons Connect sends the files you copy to your other computer.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Horizons Connect sends the files you copy to your other computer.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Horizons Connect sends the files you copy to your other computer.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Horizons Connect sends the files you copy to your other computer.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>Horizons Connect sends the files you copy to your other computer.</string>
 </dict></plist>

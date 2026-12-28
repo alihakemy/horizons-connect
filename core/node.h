@@ -1,6 +1,7 @@
 // DeskLink core: finds the peer, keeps an encrypted UDP session, and decides which machine owns the input.
 #pragma once
 #include "crypto.h"
+#include "clip.h"
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -33,7 +34,7 @@ static_assert(sizeof(Ev)==12,"wire size");
 enum{DOWN=1,REPEAT=2};              // EV_KEY / EV_BTN flags
 enum{BTN_L=0,BTN_R=1,BTN_M=2,BTN_4=3,BTN_5=4};
 
-static const int APP_VERSION=15;      // 15 = 1.5, shown on both computers
+static const int APP_VERSION=16;      // 16 = 1.6, shown on both computers
 enum{NET_OFF=0,NET_ON=1,NET_OK=2,NET_FAILED=3,NET_RENEW=4}; // EV_NET: internet over the cable
 uint64_t nowUs();
 void logf(const char*fmt,...);      // implemented by each app
@@ -49,8 +50,8 @@ struct Platform{
   virtual void key(int hid,bool down,bool repeat)=0;
   virtual void setCaptured(bool on)=0;             // hide and freeze the local cursor
   virtual void warp(double x,double y)=0;          // put the local cursor here
-  virtual std::string clipboardIfChanged(){return "";}
-  virtual void setClipboard(const std::string&){}
+  virtual std::string clipDir(){return "";}        // where received files go; empty = no shared clipboard here
+  virtual void setClip(Clip&&){}                   // comes from its own thread
   virtual void startStream(int maxW,int maxH,int fps){}
   virtual void stopStream(){}
   virtual void requestKeyframe(){}
@@ -92,8 +93,12 @@ public:
   void sendVideo(const uint8_t*d,size_t n,bool key,uint64_t captureUs);
   void sendAudio(const uint8_t*pcm,size_t n);
 
+  void localClip(std::shared_ptr<Clip>c); // the user copied something here
+  ClipStatus clipStatus(){return clip.status();}
+  uint64_t clipResent()const{return clip.resent;}
   void sendLog(const std::string&line); // shows up in the peer's log
   void testHost(){hostStreaming=true;}
+  std::atomic<int>testLoss{0};          // tests: percent of clipboard packets to lose
   bool noPacing=false;                  // tests
   std::atomic<uint32_t>keyAsks{0};      // how often the viewer lost a frame
   void endHosting();                    // stop showing this screen on the peer
@@ -132,7 +137,7 @@ private:
   // input ownership
   bool beingControlled=false;Edge enterEdge=LEFT;double rx=0,ry=0;
   bool held[256]={0},injKeys[256]={0},injBtns[8]={0},locBtns[8]={0},heldBtns[8]={0};uint8_t mods=0;
-  bool viewer=false,viewFocus=false;int vW=0,vH=0,vF=0;std::string clipIn;
+  bool viewer=false,viewFocus=false;int vW=0,vH=0,vF=0;std::string clipIn;ClipLink clip;std::shared_ptr<Clip>lastClip;
   // video reassembly
   struct Asm{uint32_t id=0;uint16_t count=0,got=0;bool key=false;uint64_t ts=0;std::vector<uint8_t>d;std::vector<bool>have;size_t last=0;};
   std::map<uint32_t,Asm>asmb;uint32_t nextFrame=0;bool needKey=true;uint64_t lastIdrAsk=0;std::atomic<uint32_t>txFrame{1};

@@ -9,4 +9,5 @@ struct Viewer{ // decodes and draws on its own thread
 struct AudioHost{std::thread t;std::atomic<bool>run{false};void start(std::function<void(const uint8_t*,size_t)>f);void stop();};
 struct AudioOut{void play(const uint8_t*p,size_t n);void stop();};
 int videoSelfTest();
+int readClipboard(HWND ui,Clip&c);bool writeClipboard(HWND ui,const Clip&c);
 bool shareInternet(bool on,DWORD cableIndex);

@@ -33,7 +33,7 @@ static const uint16_t KEYS[][2]={{0x1E,4},{0x30,5},{0x2E,6},{0x20,7},{0x12,8},{0
 static uint8_t sc2hid[512];static uint16_t hid2sc[256];
 
 struct Win:Platform{
-  std::mutex dm,cm;std::vector<DRect>d;std::string clip;bool clipNew=false;ScreenHost host;AudioHost ah;AudioOut ao;Viewer vw;std::atomic<bool>viewing{false};int accX=0,accY=0;
+  std::mutex dm;std::vector<DRect>d;ScreenHost host;AudioHost ah;AudioOut ao;Viewer vw;std::atomic<bool>viewing{false};int accX=0,accY=0;
   // SendInput waits for our own hook thread, and that thread may be waiting for the core lock,
   // so injection never runs on the thread that holds the lock.
   std::mutex im;std::condition_variable icv;std::deque<INPUT>iq;
@@ -54,11 +54,9 @@ struct Win:Platform{
     if(!k)i.ki.dwFlags|=KEYEVENTF_KEYUP;send(i);}
   void setCaptured(bool on)override{if(on)SetCursorPos(GetSystemMetrics(SM_CXSCREEN)/2,GetSystemMetrics(SM_CYSCREEN)/2);PostMessageW(ui,WM_PARK,on,0);}
   void warp(double x,double y)override{SetCursorPos((int)x,(int)y);}
-  void readClip(){if(GetClipboardOwner()==ui||!OpenClipboard(ui))return;std::string s;static UINT no=RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
-    if(!IsClipboardFormatAvailable(no))if(HANDLE h=GetClipboardData(CF_UNICODETEXT))if(auto*p=(const WCHAR*)GlobalLock(h)){std::wstring w(p,wcsnlen(p,GlobalSize(h)/2));GlobalUnlock(h);size_t j=0;for(size_t i=0;i<w.size();i++)if(!(w[i]=='\r'&&i+1<w.size()&&w[i+1]=='\n'))w[j++]=w[i];w.resize(j);s=U(w);}
-    CloseClipboard();if(!s.empty()){std::lock_guard<std::mutex>g(cm);clip=s;clipNew=true;}}
-  std::string clipboardIfChanged()override{std::lock_guard<std::mutex>g(cm);if(!clipNew)return "";clipNew=false;return clip;}
-  void setClipboard(const std::string&s)override{PostMessageW(ui,WM_CLIPSET,0,(LPARAM)new std::wstring(W(s)));}
+  void readClip(int tries){auto c=std::make_shared<Clip>();int r=readClipboard(ui,*c);if(r<0&&tries<10){SetTimer(ui,50+tries,60,nullptr);return;}if(r>0)node->localClip(c);} // another program may hold the clipboard for a moment
+  std::string clipDir()override{PWSTR p=nullptr;std::string s;if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&p)))s=U(p)+"\\HorizonsConnect\\Clipboard";CoTaskMemFree(p);return s;}
+  void setClip(Clip&&c)override{PostMessageW(ui,WM_CLIPSET,0,(LPARAM)new Clip(std::move(c)));}
   void startStream(int w,int h,int fps)override{PostMessageW(ui,WM_STREAM,fps,MAKELPARAM(std::min(w,65535),std::min(h,65535)));}
   void beginStream(int w,int h,int fps){SetThreadExecutionState(ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED);host.start(w,h,fps,[](double px){return node->videoBitrate(px);},[](std::vector<uint8_t>&&f,bool k,uint64_t ts){node->sendVideo(f.data(),f.size(),k,ts);});ah.start([](const uint8_t*p,size_t n){node->sendAudio(p,n);});}
   void stopStream()override{PostMessageW(ui,WM_STREAM,0,0);} // joined on the UI thread, never under the core lock
@@ -100,7 +98,7 @@ int sysrun(std::wstring e,std::wstring a){return sys(e,a);}
 static void tray(DWORD op){NOTIFYICONDATAW n{};n.cbSize=sizeof n;n.hWnd=ui;n.uID=1;n.uFlags=NIF_ICON|NIF_TIP|NIF_MESSAGE;n.uCallbackMessage=WM_TRAY;bool up=node&&node->connected();n.hIcon=up?LoadIconW(inst,MAKEINTRESOURCEW(2)):LoadIconW(nullptr,(LPCWSTR)IDI_WARNING);
   std::wstring t=up?L"Horizons Connect: "+W(node->peerName())+(node->wired()?T(L" (cable)",L" (كابل)"):L" (Wi-Fi)"):T(L"Horizons Connect: looking for the other computer",L"Horizons Connect: بيدوّر على الجهاز التاني");wcsncpy(n.szTip,t.c_str(),127);Shell_NotifyIconW(op,&n);}
 static void shortcut(const std::wstring&dst);
-static void removeAll(){if(MessageBoxW(ui,T(L"Remove Horizons Connect from this PC?",L"تمسح Horizons Connect من الجهاز ده؟"),L"Horizons Connect",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;std::thread([]{shareInternet(false,0);}).join();shortcut(L"");sys(L"schtasks.exe",L"/delete /tn HorizonsConnect /f");sys(L"netsh.exe",L"advfirewall firewall delete rule name=HorizonsConnect");DeleteFileW((home+L"\\horizons.key").c_str());RegDeleteKeyW(HKEY_CURRENT_USER,L"Software\\HorizonsConnect");
+static void removeAll(){if(MessageBoxW(ui,T(L"Remove Horizons Connect from this PC?",L"تمسح Horizons Connect من الجهاز ده؟"),L"Horizons Connect",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;std::thread([]{shareInternet(false,0);}).join();shortcut(L"");removeTree(os->clipDir());sys(L"schtasks.exe",L"/delete /tn HorizonsConnect /f");sys(L"netsh.exe",L"advfirewall firewall delete rule name=HorizonsConnect");DeleteFileW((home+L"\\horizons.key").c_str());RegDeleteKeyW(HKEY_CURRENT_USER,L"Software\\HorizonsConnect");
   for(auto*f:{L"\\HorizonsConnect.exe",L"\\log.txt",L"\\task.xml",L""})MoveFileExW((home+f).c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);DestroyWindow(ui);}
 static void menu(){HMENU m=CreatePopupMenu(),s=CreatePopupMenu();Config c=node->config();bool up=node->connected();WCHAR b[256];swprintf(b,256,L"%ls — %ls — %.1f ms",W(node->peerName()).c_str(),node->wired()?T(L"cable",L"كابل"):L"Wi-Fi",node->rttUs()/1000.);
   AppendMenuW(m,MF_GRAYED,0,up?b:T(L"Looking for the other computer…",L"بيدوّر على الجهاز التاني…"));AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,(up||view)?MF_STRING:MF_GRAYED,1,T(L"Remote desktop\tCtrl+Alt+R",L"افتح شاشة الجهاز التاني\tCtrl+Alt+R"));AppendMenuW(m,c.edgeSwitch?MF_CHECKED:0,2,T(L"Cross at the screen edge\tCtrl+Alt+L",L"التنقل من حافة الشاشة\tCtrl+Alt+L"));
@@ -109,8 +107,10 @@ static void menu(){HMENU m=CreatePopupMenu(),s=CreatePopupMenu();Config c=node->
   POINT p;GetCursorPos(&p);SetForegroundWindow(ui);int r=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,ui,nullptr);DestroyMenu(m);
   if(r==1)toggleView();else if(r==2)node->setEdgeSwitch(!c.edgeSwitch);else if(r==3){node->setSwapMods(!c.swapMods);PostMessageW(ui,WM_STATE,0,0);}else if(r>=10)node->setPeerSide(Edge(r-10));else if(r==4)ShellExecuteW(nullptr,L"open",L"notepad.exe",(L"\""+home+L"\\log.txt\"").c_str(),nullptr,SW_SHOWNORMAL);else if(r==5)removeAll();else if(r==6)DestroyWindow(ui);}
 enum{C_STATUS,C_DETAIL,C_VIEW,C_EDGE,C_SWAP,C_SIDEL,C_SIDE,C_HELP,C_LOG,C_QUIT,C_STOP};
-static void updateMain(){if(!mainw)return;Config c=node->config();bool up=node->connected();static std::wstring lastS,lastD;std::wstring st=up?std::wstring(T(L"●  Connected to ",L"●  متصل بـ "))+W(node->peerName()):T(L"○  Looking for the other computer…",L"○  بيدوّر على الجهاز التاني…");WCHAR d[200]=L"";
+static std::wstring clipLine;
+static void updateMain(){if(!mainw)return;Config c=node->config();bool up=node->connected();static std::wstring lastS,lastD;std::wstring st=up?std::wstring(T(L"●  Connected to ",L"●  متصل بـ "))+W(node->peerName()):T(L"○  Looking for the other computer…",L"○  بيدوّر على الجهاز التاني…");WCHAR d[400]=L"";
   if(up)swprintf(d,200,L"%ls  ·  %u Mbit/s  ·  %.1f ms  ·  Mac %d.%d",node->wired()?T(L"Cable",L"كابل"):L"Wi-Fi",(unsigned)node->linkMbps(),node->rttUs()/1000.,node->peerVersion()/10,node->peerVersion()%10);else wcscpy(d,T(L"Connect the network cable and open Horizons Connect on the Mac.",L"وصّل كابل النت وافتح Horizons Connect على الماك."));
+  if(!clipLine.empty()){wcscat(d,L"\n");wcsncat(d,clipLine.c_str(),399-wcslen(d));}
   if(st!=lastS)SetWindowTextW(ctl[C_STATUS],(lastS=st).c_str());if(lastD!=d)SetWindowTextW(ctl[C_DETAIL],(lastD=d).c_str());EnableWindow(ctl[C_VIEW],up||view);SetWindowTextW(ctl[C_VIEW],view?T(L"Close the other computer's screen",L"اقفل شاشة الجهاز التاني"):T(L"Open the other computer's screen",L"افتح شاشة الجهاز التاني"));EnableWindow(ctl[C_STOP],node->streaming());SendMessageW(ctl[C_EDGE],BM_SETCHECK,c.edgeSwitch,0);SendMessageW(ctl[C_SWAP],BM_SETCHECK,c.swapMods,0);if(!SendMessageW(ctl[C_SIDE],CB_GETDROPPEDSTATE,0,0))SendMessageW(ctl[C_SIDE],CB_SETCURSEL,c.peerSide,0);}
 static LRESULT CALLBACK mainProc(HWND h,UINT m,WPARAM w,LPARAM l){static HFONT big;switch(m){
   case WM_CTLCOLORSTATIC:{HDC dc=(HDC)w;SetBkMode(dc,TRANSPARENT);if((HWND)l==ctl[C_STATUS])SetTextColor(dc,node->connected()?RGB(0,130,60):RGB(170,90,0));return (LRESULT)GetSysColorBrush(COLOR_WINDOW);}
@@ -129,12 +129,17 @@ static void showMain(){if(!mainw){WNDCLASSW wc{};wc.hInstance=inst;wc.lpfnWndPro
   updateMain();SetTimer(mainw,1,1000,nullptr);ShowWindow(mainw,SW_SHOWNORMAL);SetForegroundWindow(mainw);}
 static void shortcut(const std::wstring&dst){PWSTR p=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_CommonPrograms,0,nullptr,&p)))return;std::wstring f=std::wstring(p)+L"\\Horizons Connect.lnk";CoTaskMemFree(p);if(dst.empty()){DeleteFileW(f.c_str());return;}
   IShellLinkW*s=nullptr;IPersistFile*pf=nullptr;if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&s))){s->SetPath(dst.c_str());if(SUCCEEDED(s->QueryInterface(IID_IPersistFile,(void**)&pf))){pf->Save(f.c_str(),TRUE);pf->Release();}s->Release();}}
+static bool clipSlow; // a transfer took long enough to tell the user when it is done
+static void clipTick(){ClipStatus s=node->clipStatus();static int was=-1;static bool on=false;bool big=s.what&&s.total>5000000;int pc=big?(int)(s.done*100/s.total):-1;if(s.what==ClipStatus::RECEIVING&&s.total>100000000)clipSlow=true;if(pc==was)return;was=pc;
+  if(big){on=true;WCHAR b[200];swprintf(b,200,s.what==ClipStatus::SENDING?T(L"Sending what you copied: %d%% of %.0f MB",L"بيبعت اللي نسخته: %d%% من %.0f ميجا"):T(L"Receiving a copy: %d%% of %.0f MB. Paste when it finishes.",L"بيستلم نسخة: %d%% من %.0f ميجا. الصق لما يخلص."),pc,s.total/1e6);clipLine=b;NOTIFYICONDATAW n{};n.cbSize=sizeof n;n.hWnd=ui;n.uID=1;n.uFlags=NIF_TIP;wcsncpy(n.szTip,b,127);Shell_NotifyIconW(NIM_MODIFY,&n);}
+  else if(on){on=false;clipLine.clear();tray(NIM_MODIFY);}updateMain();}
 static LRESULT CALLBACK uiProc(HWND h,UINT m,WPARAM w,LPARAM l){static UINT tb=RegisterWindowMessageW(L"TaskbarCreated");if(m==tb){tray(NIM_ADD);return 0;}
   switch(m){case WM_TRAY:if(l==WM_RBUTTONUP)menu();else if(l==WM_LBUTTONUP)showMain();return 0;case WM_SHOWMAIN:showMain();return 0;case WM_STATE:{tray(NIM_MODIFY);updateMain();Config c=node->config();regSet(L"side",c.peerSide);regSet(L"edge",c.edgeSwitch);regSet(L"swap",c.swapMods);return 0;}
-  case WM_VIEW:toggleView();return 0;case WM_DISPLAYCHANGE:os->refresh();return 0;case WM_CLIPBOARDUPDATE:os->readClip();return 0;
+  case WM_VIEW:toggleView();return 0;case WM_DISPLAYCHANGE:os->refresh();return 0;case WM_CLIPBOARDUPDATE:os->readClip(0);return 0;
   case WM_STREAM:if(w)os->beginStream(LOWORD(l),HIWORD(l),(int)w);else{os->host.stop();os->ah.stop();}return 0;
   case WM_PARK:if(w&&node->controlling()){SetWindowPos(park,HWND_TOPMOST,GetSystemMetrics(SM_CXSCREEN)/2-32,GetSystemMetrics(SM_CYSCREEN)/2-32,64,64,SWP_NOACTIVATE|SWP_SHOWWINDOW);}else ShowWindow(park,SW_HIDE);return 0;
-  case WM_CLIPSET:{auto*s=(std::wstring*)l;std::wstring t;for(WCHAR c:*s){if(c=='\n')t+=L'\r';t+=c;}delete s;if(OpenClipboard(ui)){EmptyClipboard();if(HGLOBAL g=GlobalAlloc(GMEM_MOVEABLE,(t.size()+1)*2)){memcpy(GlobalLock(g),t.c_str(),(t.size()+1)*2);GlobalUnlock(g);if(!SetClipboardData(CF_UNICODETEXT,g))GlobalFree(g);}CloseClipboard();}return 0;}
+  case WM_CLIPSET:{auto*c=(Clip*)l;bool ok=writeClipboard(ui,*c);if(ok&&!c->files.empty()&&clipSlow){clipSlow=false;NOTIFYICONDATAW n{};n.cbSize=sizeof n;n.hWnd=ui;n.uID=1;n.uFlags=NIF_INFO;n.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND;wcscpy(n.szInfoTitle,L"Horizons Connect");wcscpy(n.szInfo,T(L"The copied files have arrived. You can paste them now.",L"الملفات المنسوخة وصلت. تقدر تلصقها دلوقتي."));Shell_NotifyIconW(NIM_MODIFY,&n);}delete c;return 0;}
+  case WM_TIMER:if(w>=50&&w<60){KillTimer(h,w);os->readClip((int)w-49);}else if(w==2)clipTick();return 0;
   case WM_CLOSE:DestroyWindow(h);return 0;case WM_DESTROY:tray(NIM_DELETE);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 static LRESULT CALLBACK parkProc(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_SETCURSOR){SetCursor(nullptr);return TRUE;}return DefWindowProcW(h,m,w,l);}
 static bool readKey(const std::wstring&p,uint8_t k[32]){FILE*f=_wfopen(p.c_str(),L"rb");if(!f)return false;size_t n=fread(k,1,32,f);fclose(f);return n==32;}
@@ -158,7 +163,7 @@ static int install(const std::wstring&self,const std::wstring&dir,const std::wst
   std::wstring xp=dir+L"\\task.xml";if(FILE*f=_wfopen(xp.c_str(),L"wb")){fwrite(x.data(),2,x.size(),f);fclose(f);}
   int r=sys(L"schtasks.exe",L"/create /tn HorizonsConnect /xml \""+xp+L"\" /f");if(r)logf("start at sign-in failed (%d)",r);
   if(r||sys(L"schtasks.exe",L"/run /tn HorizonsConnect"))ShellExecuteW(nullptr,L"open",dst.c_str(),nullptr,dir.c_str(),SW_SHOWNORMAL);
-  MessageBoxW(nullptr,T(L"Horizons Connect 1.5 is installed and starts with Windows. Look for it near the clock. You can now delete the folder you copied: it contains your private key.",L"Horizons Connect 1.5 اتسطّب وهيشتغل مع الويندوز. هتلاقيه جنب الساعة. امسح الفولدر اللي نقلته لأن فيه مفتاح الربط الخاص بيك."),L"Horizons Connect",MB_ICONINFORMATION);return 0;}
+  MessageBoxW(nullptr,T(L"Horizons Connect 1.6 is installed and starts with Windows. Look for it near the clock. You can now delete the folder you copied: it contains your private key.",L"Horizons Connect 1.6 اتسطّب وهيشتغل مع الويندوز. هتلاقيه جنب الساعة. امسح الفولدر اللي نقلته لأن فيه مفتاح الربط الخاص بيك."),L"Horizons Connect",MB_ICONINFORMATION);return 0;}
 
 int WINAPI wWinMain(HINSTANCE hi,HINSTANCE,PWSTR cmd,int){
   inst=hi;ar=PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_ARABIC;WCHAR b[MAX_PATH];GetModuleFileNameW(nullptr,b,MAX_PATH);std::wstring self=b;home=self.substr(0,self.rfind(L'\\'));CO_MTA_USAGE_COOKIE ck;CoIncrementMTAUsage(&ck);MFStartup(MF_VERSION,MFSTARTUP_LITE);
@@ -169,7 +174,7 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE,PWSTR cmd,int){
   Config c;if(!readKey(home+L"\\horizons.key",c.key)){MessageBoxW(nullptr,L"horizons.key is missing. Install Horizons Connect again.",L"Horizons Connect",MB_ICONERROR);return 1;}c.peerSide=Edge(reg(L"side",LEFT)&3);c.edgeSwitch=reg(L"edge",1);c.swapMods=reg(L"swap",1);WCHAR cn[64];DWORD n=64;GetComputerNameW(cn,&n);c.name=U(cn);
   WNDCLASSW wc{};wc.hInstance=hi;wc.lpfnWndProc=uiProc;wc.lpszClassName=L"HorizonsUI";RegisterClassW(&wc);wc.lpfnWndProc=parkProc;wc.lpszClassName=L"HorizonsPark";RegisterClassW(&wc);wc.lpfnWndProc=viewProc;wc.lpszClassName=L"HorizonsView";wc.hIcon=LoadIconW(hi,MAKEINTRESOURCEW(2));wc.hCursor=LoadCursorW(nullptr,(LPCWSTR)IDC_ARROW);wc.hbrBackground=(HBRUSH)GetStockObject(BLACK_BRUSH);RegisterClassW(&wc);
   os=new Win;os->refresh();ui=CreateWindowExW(WS_EX_TOOLWINDOW,L"HorizonsUI",L"Horizons Connect",WS_POPUP,0,0,0,0,nullptr,nullptr,hi,nullptr);park=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"HorizonsPark",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,hi,nullptr);SetLayeredWindowAttributes(park,0,1,LWA_ALPHA);
-  node=new Node(*os,c);if(!node->start()){MessageBoxW(nullptr,L"UDP port 47800 is in use.",L"Horizons Connect",MB_ICONERROR);return 1;}tray(NIM_ADD);AddClipboardFormatListener(ui);logf("started");if(!reg(L"seen",0)){regSet(L"seen",1);showMain();}
+  node=new Node(*os,c);if(!node->start()){MessageBoxW(nullptr,L"UDP port 47800 is in use.",L"Horizons Connect",MB_ICONERROR);return 1;}tray(NIM_ADD);AddClipboardFormatListener(ui);SetTimer(ui,2,400,nullptr);logf("started");if(!reg(L"seen",0)){regSet(L"seen",1);showMain();}
   std::thread([]{SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_TIME_CRITICAL);HHOOK a=SetWindowsHookExW(WH_MOUSE_LL,mouseHook,inst,0),k=SetWindowsHookExW(WH_KEYBOARD_LL,keyHook,inst,0);if(!a||!k)logf("cannot read keyboard/mouse (%lu)",GetLastError());MSG m;while(GetMessageW(&m,nullptr,0,0)>0){}}).detach();
   MSG m;while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
   node->returnControl();if(view)toggleView();node->stop();os->host.stop();os->ah.stop();ExitProcess(0);}

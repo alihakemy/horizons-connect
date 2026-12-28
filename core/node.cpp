@@ -24,7 +24,8 @@
 #endif
 using namespace crypto;
 typedef std::lock_guard<std::recursive_mutex> Lock;
-enum{PING=1,PONG,INPUT_,ACK,VIDEO,AUDIO};
+enum{PING=1,PONG,INPUT_,ACK,VIDEO,AUDIO,CLIP_DATA,CLIP_ACK};
+static const int CLIP_VER=16; // older copies only take short text
 static const uint8_t BEACON=0xD1,DATA=0xD2,VERSION=1;
 static const size_t MAXPAY=1400,EVMAX=100;
 static const uint64_t DEAD_US=2000000,PATH_US=1200000;
@@ -84,8 +85,11 @@ bool Node::start(){
   timeval tv{0,200000};int st=NET_SERVICE_TYPE_RV;setsockopt(fd,SOL_SOCKET,SO_NET_SERVICE_TYPE,&st,sizeof st);
 #endif
   setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,(char*)&tv,sizeof tv);
+  ClipLink::Io io;io.send=[this](bool ack,const void*h,size_t hn,const void*d,size_t n){if(testLoss&&rand()%100<testLoss)return;sendData(ack?CLIP_ACK:CLIP_DATA,h,hn,d,n);};io.rtt=[this]{return rtt.load();};io.dir=[this]{return pf.clipDir();};io.deliver=[this](Clip&&c){pf.setClip(std::move(c));};io.changed=[this]{pf.stateChanged();};
+  io.mbit=[this]{return onWire?std::min(mbps.load(),1000u)*(clip.live?.5:.8):clip.live?60.:200.;}; // leave room for the picture
+  clip.start(io);
   run=true;rxT=std::thread([this]{rxLoop();});tickT=std::thread([this]{tickLoop();});return true;}
-void Node::stop(){if(!run.exchange(false))return;tickT.join();rxT.join();{Lock g(mu);drop("stopped");}closesock(fd);}
+void Node::stop(){if(!run.exchange(false))return;tickT.join();rxT.join();{Lock g(mu);drop("stopped");}clip.stop();closesock(fd);}
 
 static in6_addr group(){in6_addr g;inet_pton(AF_INET6,"ff02::d:e54",&g);return g;}
 void Node::scanIfaces(){
@@ -170,6 +174,7 @@ void Node::onData(uint8_t*p,size_t n,const sockaddr_in6&from){
   s->seen[(c/64)%64]|=1ull<<(c%64);
   uint64_t t=nowUs();const uint8_t*d=p+10;len--;uint8_t kind=p[9];
   if(kind==VIDEO){{Lock g(mu);lastRx=t;}onVideoPkt(d,len);return;}
+  if(kind==CLIP_DATA||kind==CLIP_ACK){{Lock g(mu);if(s!=ses)return;lastRx=t;}if(kind==CLIP_DATA)clip.onData(d,len);else clip.onAck(d,len);return;}
   if(kind==AUDIO){{Lock g(mu);lastRx=t;}pf.onAudio(d,len);return;}
   Lock g(mu);if(s!=ses)return;lastRx=t;
   {auto i=paths.find(from.sin6_scope_id);if(i!=paths.end())i->second.seen=t;} // proven traffic keeps a path alive even if a beacon is lost
@@ -201,12 +206,13 @@ void Node::tickLoop(){realtime();uint64_t tb=0,ti=0,tp=0;
     {Lock g(mu);
       if(up&&nowUs()-lastRx>DEAD_US)drop("no answer");
       if(up){if(t-tp>100000){tp=t;pickPath();sendData(PING,&t,8);}
-        if(!q.empty()&&t-lastSend>10000)flush();}}
+        if(!q.empty()&&t-lastSend>10000)flush();}clip.live=viewer||hostStreaming;}
+    clip.tick();
     std::this_thread::sleep_for(std::chrono::milliseconds(5));}}
 
 void Node::drop(const char*why){
   if(up){logf("disconnected: %s",why);releaseInjected();}
-  bool was=up;up=false;peerVer=0;beingControlled=false;q.clear();for(auto&h:held)h=false;
+  bool was=up;up=false;clip.linkDown();peerVer=0;beingControlled=false;q.clear();for(auto&h:held)h=false;
   if(captured)uncapture(.5);
   if(hostStreaming.exchange(false))pf.stopStream();
   ses.reset();paths.clear();haveDest=false;rtt=0;newNonce();if(was)pf.stateChanged();}
@@ -256,7 +262,9 @@ void Node::returnControl(){Lock g(mu);if(captured){releaseHeld();push({EV_RELEAS
   else if(viewer)releaseHeld();}
 void Node::setEdgeSwitch(bool b){Lock g(mu);cfg.edgeSwitch=b;if(!b&&captured)returnControl();pf.stateChanged();}
 void Node::setPeerSide(Edge e){Lock g(mu);returnControl();cfg.peerSide=e;push({EV_SETPOS,(uint8_t)opposite(e),0,0,0});pf.stateChanged();}
-void Node::sendClipboard(){std::string s=pf.clipboardIfChanged();if(s.empty()||s.size()>256*1024)return;
+void Node::localClip(std::shared_ptr<Clip>c){clip.offer(c);Lock g(mu);lastClip=c;}
+void Node::sendClipboard(){if(!up)return;if(peerVer>=CLIP_VER){lastClip.reset();clip.go();return;}
+  if(!lastClip)return;std::string s=lastClip->text;lastClip.reset();if(s.empty()||s.size()>256*1024)return;
   for(size_t i=0;i<s.size();i+=8){size_t k=std::min<size_t>(8,s.size()-i);Ev e{EV_CLIP,(uint8_t)k,(uint16_t)((i==0?1:0)|(i+k==s.size()?2:0)),0,0};memcpy(&e.x,s.data()+i,k);
     q.push_back(e);}if(up)flush();}
 
@@ -285,10 +293,10 @@ void Node::onEvent(const Ev&e){
   case EV_STREAM:releaseInjected();if(e.flags&1){if(captured)returnControl();beingControlled=false;hostStreaming=true;pf.startStream(e.x,e.y,std::min<int>(std::max<int>(e.code,30),120));}
     else if(hostStreaming.exchange(false))pf.stopStream();pf.stateChanged();break;
   case EV_IDR:keyAsks++;if(hostStreaming)pf.requestKeyframe();break;
-  case EV_CLIP:if(e.code&1)clipIn.clear();if(clipIn.size()<256*1024)clipIn.append((const char*)&e.x,std::min<int>(e.flags,8));if(e.code&2){pf.setClipboard(clipIn);clipIn.clear();}break;
+  case EV_CLIP:if(e.code&1)clipIn.clear();if(clipIn.size()<256*1024)clipIn.append((const char*)&e.x,std::min<int>(e.flags,8));if(e.code&2){Clip c;c.text.swap(clipIn);pf.setClip(std::move(c));}break;
   case EV_LOG:if(e.code&1)logIn.clear();if(logIn.size()<600)logIn.append((const char*)&e.x,std::min<int>(e.flags,8));if(e.code&2){for(auto&c:logIn)if((unsigned char)c<32)c=' ';logf("[%s] %s",peer.c_str(),logIn.c_str());logIn.clear();}break;
   case EV_ENDVIEW:if(viewer)pf.toggleViewer();break;
-  case EV_VERSION:peerVer=e.code;logf("the other computer runs version %d.%d",e.code/10,e.code%10);pf.stateChanged();break;
+  case EV_VERSION:peerVer=e.code;if(peerVer>=CLIP_VER)clip.linkUp();logf("the other computer runs version %d.%d",e.code/10,e.code%10);pf.stateChanged();break;
   case EV_NET:pf.internet(e.flags);break;}}
 void Node::endHosting(){Lock g(mu);if(!hostStreaming.exchange(false))return;pf.stopStream();releaseInjected();push({EV_ENDVIEW,0,0,0,0});pf.stateChanged();}
 void Node::sendNet(int w){Lock g(mu);push({EV_NET,(uint8_t)w,0,0,0});}
